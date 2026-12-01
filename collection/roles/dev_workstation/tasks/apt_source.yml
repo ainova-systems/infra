@@ -1,6 +1,6 @@
 ---
 # One signed apt source: download the key to staging, accept it only when its primary-key fingerprints
-# equal the pinned set, then install key, source and an origin pin. Loop var: dev_workstation_source.
+# equal the pinned set, then install key, source and a version pin. Loop var: dev_workstation_source.
 
 - name: Download the signing key to staging - {{ dev_workstation_source.name }}
   ansible.builtin.get_url:
@@ -40,7 +40,7 @@
     group: root
     mode: "0644"
 
-- name: Install the source and its origin pin - {{ dev_workstation_source.name }}
+- name: Install the source and its version pin - {{ dev_workstation_source.name }}
   ansible.builtin.copy:
     content: "{{ item.content }}"
     dest: "{{ item.dest }}"
