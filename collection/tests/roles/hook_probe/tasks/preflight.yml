@@ -1,0 +1,8 @@
+---
+# An untagged task and a nested include: both run wherever the hook is selected.
+- name: Record the preflight hook
+  ansible.builtin.set_fact:
+    hook_probe_ran: "{{ hook_probe_ran | default([]) + ['preflight'] }}"
+
+- name: Include the nested preflight tasks
+  ansible.builtin.include_tasks: preflight_nested.yml

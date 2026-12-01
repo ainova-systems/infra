@@ -1,0 +1,8 @@
+---
+# Declared with tags [a]: runs, nested include included, only where the filter selects a.
+- name: Record the tagged hook
+  ansible.builtin.set_fact:
+    hook_probe_ran: "{{ hook_probe_ran | default([]) + ['tagged'] }}"
+
+- name: Include the nested tagged tasks
+  ansible.builtin.include_tasks: tagged_nested.yml

@@ -1,0 +1,48 @@
+---
+# The before and after hooks of the apply playbook the CLI generates, run under the tag filters an apply passes:
+# `infra apply <host> --role <r>` runs with `--tags <r>`. The apply play's pre_tasks, roles and post_tasks are what
+# cli/src/generate.ts emits for them, and cli/src/generate.test.ts holds them equal. scripts/validate.sh runs it once
+# per filter with the records the selected hook tasks must leave, in order.
+- name: Apply the probe host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  pre_tasks:
+    - name: hook_probe preflight # noqa: name[casing] - the CLI names a hook by its role and task file
+      ansible.builtin.include_role:
+        name: hook_probe
+        tasks_from: preflight
+        apply:
+          tags: [always]
+      tags: [always]
+    - name: hook_probe tagged # noqa: name[casing]
+      ansible.builtin.include_role:
+        name: hook_probe
+        tasks_from: tagged
+        apply:
+          tags: [a]
+      tags: [a]
+  roles:
+    - role: hook_probe
+      tags: [hook_probe]
+  post_tasks:
+    - name: hook_probe postflight # noqa: name[casing]
+      ansible.builtin.include_role:
+        name: hook_probe
+        tasks_from: postflight
+        apply:
+          tags: [always]
+      tags: [always]
+
+- name: Assert the selected hook tasks ran, each exactly once
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Assert the recorded tasks are the expected ones
+      ansible.builtin.assert:
+        that:
+          - (hook_probe_ran | default([])) == hook_probes_expected
+        fail_msg: "ran {{ hook_probe_ran | default([]) }}, expected {{ hook_probes_expected }}"
+        quiet: true
