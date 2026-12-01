@@ -16,7 +16,7 @@
   loop: [.config, .config/operator, .config/systemd, .config/systemd/user]
   register: operator_runtime__dirs
 
-- name: Assert the configuration paths of {{ operator_runtime__account }} are plain directories
+- name: Assert the configuration paths are plain directories for {{ operator_runtime__account }}
   ansible.builtin.assert:
     that:
       - operator_runtime__dirs.results | selectattr('stat.exists') | selectattr('stat.islnk') | list | length == 0
@@ -26,7 +26,7 @@
       is a link or a file; move it away deliberately.
     quiet: true
 
-- name: Keep the user manager of {{ operator_runtime__account }} running without a login
+- name: Keep the user manager running without a login for {{ operator_runtime__account }}
   ansible.builtin.command:
     argv: [loginctl, enable-linger, "{{ operator_runtime__account }}"]
     creates: /var/lib/systemd/linger/{{ operator_runtime__account }}
@@ -70,7 +70,7 @@
       loop: [service, timer]
       when: operator_runtime_update_mode == 'channel'
 
-- name: Retire the update timer of {{ operator_runtime__account }} in manual mode
+- name: Retire the update timer in manual mode for {{ operator_runtime__account }}
   when: operator_runtime_update_mode == 'manual'
   become: true
   become_user: "{{ operator_runtime__account }}"
@@ -135,7 +135,7 @@
     - operator_runtime__cli.rc != 0
     - not ansible_check_mode
 
-- name: Assert the CLI of {{ operator_runtime__account }} is on the service PATH
+- name: Assert the CLI is on the service PATH for {{ operator_runtime__account }}
   ansible.builtin.assert:
     that:
       - operator_runtime__cli.rc == 0 or (operator_runtime_update_mode == 'channel' and not ansible_check_mode)

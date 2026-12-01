@@ -740,9 +740,9 @@
     - name: Set the instance fixtures
       ansible.builtin.set_fact:
         operator_runtime_instances:
-          - {account: alpha, project: tomis, manifest: /home/alpha/work/repo-d0/operator.yaml, host: vm1}
+          - {account: alpha, project: app, manifest: /home/alpha/work/app/operator.yaml, host: vm1}
           - {account: alpha, project: demo, manifest: /home/alpha/work/demo/operator.yaml, env_file: /home/alpha/.config/demo.env}
-          - {account: beta, project: tomis, manifest: /home/beta/work/repo/operator.yaml}
+          - {account: beta, project: app, manifest: /home/beta/work/repo/operator.yaml}
         operator_runtime_update_mode: channel
 
     - name: Assert the environment file of an instance with a host
@@ -754,7 +754,7 @@
         that:
           - >-
             local_probes_operator_env.splitlines() | reject('match', '^#') | list
-            == ['OPERATOR_MANIFEST=/home/alpha/work/repo-d0/operator.yaml', 'OPERATOR_HOST=vm1',
+            == ['OPERATOR_MANIFEST=/home/alpha/work/app/operator.yaml', 'OPERATOR_HOST=vm1',
                 'PATH=/home/alpha/.local/bin:/home/alpha/.dotnet/tools:/usr/local/bin:/usr/bin:/bin']
         fail_msg: "{{ local_probes_operator_env }}"
 
@@ -778,7 +778,7 @@
         that:
           - >-
             local_probes_operator_unit.splitlines() | select('match', '^ExecStart=') | list
-            == ['ExecStart=/usr/local/libexec/operator-runtime-update @ainova-systems/operator latest operator@tomis.service operator@demo.service']
+            == ['ExecStart=/usr/local/libexec/operator-runtime-update @ainova-systems/operator latest operator@app.service operator@demo.service']
         fail_msg: "{{ local_probes_operator_unit }}"
 
     - name: Assert the update schedule of the default interval
@@ -798,11 +798,20 @@
         content: "{{ item.content }}"
         mode: "0755"
       loop:
-        - {name: operator-runtime-update, content: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator-runtime-update.sh.j2') }}"}
+        - name: operator-runtime-update
+          content: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator-runtime-update.sh.j2') }}"
         # operator prints $STUB_INSTALLED, or the candidate once npm installed it; npm answers $STUB_CANDIDATE and
         # logs installs; systemctl logs restarts.
-        - {name: operator, content: "#!/bin/sh\nif [ -f \"$HOME/installed\" ]; then echo \"operator $STUB_CANDIDATE\"; elif [ -n \"$STUB_INSTALLED\" ]; then echo \"operator $STUB_INSTALLED\"; else exit 127; fi\n"}
-        - {name: npm, content: "#!/bin/sh\nif [ \"$1\" = view ]; then echo \"$STUB_CANDIDATE\"; else echo \"npm $*\" >> \"$STUB_LOG\"; touch \"$HOME/installed\"; fi\n"}
+        - name: operator
+          content: |
+            #!/bin/sh
+            if [ -f "$HOME/installed" ]; then echo "operator $STUB_CANDIDATE"
+            elif [ -n "$STUB_INSTALLED" ]; then echo "operator $STUB_INSTALLED"
+            else exit 127; fi
+        - name: npm
+          content: |
+            #!/bin/sh
+            if [ "$1" = view ]; then echo "$STUB_CANDIDATE"; else echo "npm $*" >> "$STUB_LOG"; touch "$HOME/installed"; fi
         - {name: systemctl, content: "#!/bin/sh\necho \"systemctl $*\" >> \"$STUB_LOG\"\n"}
       loop_control:
         label: "{{ item.name }}"
@@ -811,7 +820,7 @@
       ansible.builtin.shell:
         cmd: >-
           rm -f "$STUB_LOG" "$HOME/installed"; STUB_INSTALLED="{{ item.installed }}" ./operator-runtime-update @ainova-systems/operator latest
-          operator@tomis.service >/dev/null; cat "$STUB_LOG" 2>/dev/null || true
+          operator@app.service >/dev/null; cat "$STUB_LOG" 2>/dev/null || true
         chdir: "{{ local_probes_updater_dir.path }}"
       environment:
         PATH: "{{ local_probes_updater_dir.path }}:/usr/bin:/bin"
@@ -835,7 +844,7 @@
             (item.stdout_lines | select('search', '^npm install --global --prefix .*/\.local .*@ainova-systems/operator@0\.11\.11$')
              | list | length == 1) == item.item.expect_install
           - >-
-            ('systemctl --user try-restart operator@tomis.service' in item.stdout_lines) == item.item.expect_install
+            ('systemctl --user try-restart operator@app.service' in item.stdout_lines) == item.item.expect_install
         fail_msg: "installed {{ item.item.installed }}: {{ item.stdout_lines }}"
       loop: "{{ local_probes_updater_runs.results }}"
       loop_control:
