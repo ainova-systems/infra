@@ -47,7 +47,7 @@ the commands. Everything a run needs is obtained without a terminal:
 |---|---|---|
 | Toolchain | Fetches the locked source and creates the pinned toolchain on the Linux side on first use | none |
 | Admin key | An existing agent, else a per-run agent loaded from the key file the operator env names; held in memory, never copied | names the key file once |
-| Host key | `infra trust` records it only when it equals a fingerprint confirmed out of band | reads the fingerprint on the console for a new host |
+| Host key | `infra trust <id> SHA256:<fingerprint>` records it only when it equals a fingerprint confirmed out of band | reads the fingerprint on the console for a new host |
 | Short-lived tokens | Runner tokens from the operator's authenticated forge CLI, through the run's environment only | none |
 | Other secrets | The host's declared secrets; without a terminal the run stops and names them | types the secret once |
 | Approval | The `infra plan` result is shown; `infra apply --yes` follows the owner's go-ahead | approves |

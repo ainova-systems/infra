@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -9,6 +9,7 @@ import { ACTIONS, adminSsh, connect, openUi, uiUrl, type Action } from './connec
 import { connection, IDENTITY_FILE, loadEnv } from './env.ts';
 import { bundle, type GenerateOptions } from './generate.ts';
 import { activateHost, addHost, removeHost, retireHost } from './hosts.ts';
+import { FINGERPRINT, keyFingerprint, recordKnownHost } from './known-hosts.ts';
 import { listRemote, lockProblems, parseVersion, pickTag, readLock, writeLock, type Lock } from './lock.ts';
 import { DEFAULT_SOURCE, findHost, loadProject, MANIFEST, type Host, type Project } from './manifest.ts';
 import { findTarget, link, reachableUis, readRegistry, unlink } from './registry.ts';
@@ -37,7 +38,8 @@ Hosts (one host per run)
   infra plan <host> [--role <r>]... [--first-apply]   the apply as a dry run with diffs; writes nothing
   infra apply <host> [--role <r>]... [--yes] [--first-apply]
   infra run <playbook> <host>         one of the project's own playbooks
-  infra trust <host> SHA256:<fingerprint>   record a host key confirmed out of band
+  infra trust <host> [SHA256:<fingerprint>]   record the host key it presents; a changed key is replaced with a
+                                      warning; with a fingerprint, any other key is refused
   infra ssh <host> [-- <command>]     the admin account
   infra render <host> --out <dir>     write the generated inventory and playbooks for inspection
 
@@ -386,31 +388,47 @@ function update(parsed: Parsed): number {
   return 0;
 }
 
+/**
+ * Records the ed25519 key the host presents now (trust on first use), or only one matching the fingerprint given.
+ * An unchanged key writes nothing; a changed one is replaced with a warning naming both fingerprints. Connections
+ * stay strict: this is the only command that writes a host key.
+ */
 async function trust(parsed: Parsed): Promise<number> {
   only(parsed, []);
-  const [hostId, fingerprint] = positionals(parsed, 2, 2, 'infra trust <host> SHA256:<fingerprint>');
+  const [hostId, fingerprint] = positionals(parsed, 1, 2, 'infra trust <host> [SHA256:<fingerprint>]');
+  if (fingerprint !== undefined && !FINGERPRINT.test(fingerprint)) {
+    throw new InfraError(`${fingerprint} is not a fingerprint: SHA256:<43 characters>, as ssh-keygen -l prints it`);
+  }
   const project = loadProject();
   const host = findHost(project, hostId!);
   const reach = connection(loadEnv(project), host);
   if (!reach.address) throw new InfraError(`${host.id} has no address in ${project.manifest.env.file}`);
-  const result = await runRunner({
+  const knownHosts = process.env.INFRA_KNOWN_HOSTS;
+  const result = await runs.runner({
     mode: 'trust',
     capture: true,
-    env: { INFRA_TRUST_ADDRESS: reach.address, INFRA_TRUST_PORT: String(reach.port), INFRA_TRUST_FINGERPRINT: fingerprint! },
+    env: {
+      INFRA_TRUST_ADDRESS: reach.address,
+      INFRA_TRUST_PORT: String(reach.port),
+      INFRA_TRUST_FINGERPRINT: fingerprint ?? '',
+      ...(knownHosts ? { INFRA_KNOWN_HOSTS: linuxPath(knownHosts) } : {}),
+    },
   });
   if (result.code !== 0) return result.code;
   const line = /^INFRA_KNOWN_HOST (.+)$/m.exec(result.stdout)?.[1]?.trim();
   if (isWindows && line) {
     // The workstation's own ssh (connect, VS Code) reads the Windows known_hosts, not WSL's.
-    const known = join(homedir(), '.ssh', 'known_hosts');
-    const existing = existsSync(known) ? readFileSync(known, 'utf8') : '';
-    const [hostField] = line.split(' ');
-    if (existing.split(/\r?\n/).some((entry) => entry.split(' ')[0] === hostField)) {
-      note(`${hostField} already has an entry in ${known}`);
-    } else {
-      mkdirSync(dirname(known), { recursive: true });
-      appendFileSync(known, (existing === '' || existing.endsWith('\n') ? '' : '\n') + line + '\n');
-      note(`trusted ${hostField} in ${known}`);
+    const known = process.env.INFRA_WINDOWS_KNOWN_HOSTS || join(homedir(), '.ssh', 'known_hosts');
+    const name = line.split(' ')[0];
+    const presented = keyFingerprint(line);
+    const recorded = recordKnownHost(known, line);
+    if (recorded.state === 'recorded') note(`recorded ${name} ${presented} in ${known}`);
+    else if (recorded.state === 'unchanged') note(`${name} is unchanged (${presented}) in ${known}`);
+    else {
+      warn(
+        `the host key of ${name} changed from ${recorded.previous.join(' ')} to ${presented}; replaced it in ${known}` +
+          ` (the previous file is ${known}.old). If the host was not rebuilt, find out why before you connect.`,
+      );
     }
   }
   return 0;

@@ -7,9 +7,11 @@ import { test } from 'node:test';
 import { parse } from 'yaml';
 import { fullApply, main, parseArgs, runs, TAILS, UPGRADE_ARGS } from './cli.ts';
 import { processes } from './connect.ts';
+import { keyFingerprint } from './known-hosts.ts';
 import { readRegistry } from './registry.ts';
-import type { RunRequest } from './runner.ts';
-import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
+import { linuxPath, type RunRequest } from './runner.ts';
+import { fixtureProject, hostKeyLine, MANIFEST_TEXT, withTerminal } from './test-support.ts';
+import { isWindows } from './util.ts';
 
 async function inProject<T>(root: string, run: () => Promise<T>): Promise<T> {
   const previous = process.cwd();
@@ -236,6 +238,107 @@ test('apply --first-apply in check mode, diff-only or on a subset leaves the hos
 test('a full first apply sets the host active by changing its status line only', async () => {
   const run = await firstRun(['apply', 'demo-staging-01', '--first-apply', '--yes', '--', '-v', '--diff', '-e', 'x=-C']);
   assert.deepEqual(changedLines(run.before, run.after), [['    status: planned', '    status: active']]);
+});
+
+/**
+ * infra trust against demo-dev-01 (10.0.0.5, port 2222) with a recording runner that presents one key line, or refuses
+ * with the code given; the workstation's known_hosts is the file named, never the operator's own.
+ */
+async function trustRun(argv: string[], known: string, presented: string, code = 0): Promise<{ code: number; err: string; requests: RunRequest[]; error?: Error }> {
+  const fixture = fixtureProject();
+  const requests: RunRequest[] = [];
+  const original = runs.runner;
+  runs.runner = async (request) => (requests.push(request), { code, stdout: code === 0 ? `INFRA_KNOWN_HOST ${presented}\n` : '' });
+  process.env.INFRA_WINDOWS_KNOWN_HOSTS = known;
+  try {
+    const result = await inProject(fixture.root, () => capture(() => main(argv)));
+    return { code: result.code, err: result.err, requests };
+  } catch (error) {
+    return { code: -1, err: '', requests, error: error as Error };
+  } finally {
+    runs.runner = original;
+    delete process.env.INFRA_WINDOWS_KNOWN_HOSTS;
+    fixture.cleanup();
+  }
+}
+
+test('trust takes the host and an optional fingerprint and hands the runner the address, port and known_hosts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'infra-trust-'));
+  const known = join(dir, 'known_hosts');
+  const runnerKnown = join(dir, 'runner_known_hosts');
+  const line = hostKeyLine('[10.0.0.5]:2222');
+  process.env.INFRA_KNOWN_HOSTS = runnerKnown;
+  try {
+    const presented = await trustRun(['trust', 'demo-dev-01'], known, line);
+    assert.equal(presented.code, 0, presented.err);
+    assert.deepEqual(
+      presented.requests.map((request) => [request.mode, request.env]),
+      [['trust', { INFRA_TRUST_ADDRESS: '10.0.0.5', INFRA_TRUST_PORT: '2222', INFRA_TRUST_FINGERPRINT: '', INFRA_KNOWN_HOSTS: linuxPath(runnerKnown) }]],
+    );
+    const pinned = await trustRun(['trust', 'demo-dev-01', keyFingerprint(line)], known, line);
+    assert.equal(pinned.code, 0, pinned.err);
+    assert.equal(pinned.requests[0]!.env!.INFRA_TRUST_FINGERPRINT, keyFingerprint(line));
+
+    for (const [argv, refusal] of [
+      [['trust', 'demo-dev-01', 'SHA256:short'], /SHA256:short is not a fingerprint: SHA256:<43 characters>/],
+      [['trust'], /usage: infra trust <host> \[SHA256:<fingerprint>\]/],
+      [['trust', 'demo-dev-01', keyFingerprint(line), 'more'], /usage: infra trust <host> \[SHA256:<fingerprint>\]/],
+    ] as const) {
+      const refused = await trustRun([...argv], known, line);
+      assert.match(String(refused.error), refusal);
+      assert.equal(refused.requests.length, 0);
+    }
+  } finally {
+    delete process.env.INFRA_KNOWN_HOSTS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('trust mirrors the key into the workstation known_hosts on Windows: first, unchanged, changed, matched and refused', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'infra-trust-'));
+  const known = join(dir, 'known_hosts');
+  const other = hostKeyLine('other.example');
+  writeFileSync(known, `${other}\n`);
+  const read = (): string => readFileSync(known, 'utf8');
+  const key = (): string => hostKeyLine('[10.0.0.5]:2222');
+  try {
+    const first = key();
+    const recorded = await trustRun(['trust', 'demo-dev-01'], known, first);
+    assert.equal(recorded.code, 0, recorded.err);
+    if (isWindows) {
+      assert.equal(read(), `${other}\n${first}\n`);
+      assert.ok(recorded.err.includes(`recorded [10.0.0.5]:2222 ${keyFingerprint(first)} in ${known}`), recorded.err);
+    } else {
+      // Elsewhere the runner's known_hosts is the workstation's own: nothing to mirror.
+      assert.equal(read(), `${other}\n`);
+    }
+
+    const before = read();
+    const unchanged = await trustRun(['trust', 'demo-dev-01'], known, first);
+    assert.equal(unchanged.code, 0, unchanged.err);
+    assert.equal(read(), before);
+    if (isWindows) assert.ok(unchanged.err.includes(`[10.0.0.5]:2222 is unchanged (${keyFingerprint(first)})`), unchanged.err);
+
+    const second = key();
+    const changed = await trustRun(['trust', 'demo-dev-01'], known, second);
+    assert.equal(changed.code, 0, changed.err);
+    if (isWindows) {
+      assert.equal(read(), `${other}\n${second}\n`);
+      assert.ok(changed.err.includes(`warning: the host key of [10.0.0.5]:2222 changed from ${keyFingerprint(first)} to ${keyFingerprint(second)}`), changed.err);
+    }
+
+    const third = key();
+    const matched = await trustRun(['trust', 'demo-dev-01', keyFingerprint(third)], known, third);
+    assert.equal(matched.code, 0, matched.err);
+    if (isWindows) assert.equal(read(), `${other}\n${third}\n`);
+
+    const settled = read();
+    const refused = await trustRun(['trust', 'demo-dev-01', keyFingerprint(third)], known, key(), 2);
+    assert.equal(refused.code, 2);
+    assert.equal(read(), settled);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('fullApply reads check mode, listings and subsets in the arguments for ansible-playbook', () => {

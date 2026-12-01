@@ -10,7 +10,9 @@
 #   INFRA_ANSIBLE_DIR    the project's Ansible directory (group_vars/, host_vars/, roles/, playbooks)
 #   INFRA_PLAYBOOK       a playbook in the bundle, or a path under INFRA_ANSIBLE_DIR (playbook mode)
 #   INFRA_SSH_IDENTITY_FILE  admin key loaded from stdin into a per-run ssh-agent when none runs
-#   INFRA_TRUST_ADDRESS, INFRA_TRUST_PORT, INFRA_TRUST_FINGERPRINT  (trust mode)
+#   INFRA_TRUST_ADDRESS, INFRA_TRUST_PORT, INFRA_TRUST_FINGERPRINT  (trust mode; an empty fingerprint accepts
+#                        the key the host presents)
+#   INFRA_KNOWN_HOSTS    the known_hosts file trust mode writes (default ~/.ssh/known_hosts)
 #
 # Arguments are passed to ansible-playbook unchanged. The toolchain is pinned by the locked source:
 # a virtualenv per collection/requirements.txt, dependency collections per collection/requirements.yml,
@@ -27,23 +29,38 @@ chmod 700 "$cache"
 
 hash12() { sha256sum "$1" | cut -c1-12; }
 
-# First contact: record a host key only when it matches a fingerprint confirmed out of band.
+# A host key: the one the host presents is recorded (with INFRA_TRUST_FINGERPRINT, only when it matches), an
+# unchanged key writes nothing, and a changed one replaces every line of the host with a warning naming both.
 if [ "$mode" = trust ]; then
   addr=${INFRA_TRUST_ADDRESS:-}; port=${INFRA_TRUST_PORT:-22}; want=${INFRA_TRUST_FINGERPRINT:-}
   [ -n "$addr" ] || die 'no address to trust'
-  [[ $want =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die 'fingerprint must be SHA256:<43 characters>'
+  [ -z "$want" ] || [[ $want =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die 'fingerprint must be SHA256:<43 characters>'
   line=$(ssh-keyscan -p "$port" -t ed25519 "$addr" 2>/dev/null | grep -v '^#' | head -n 1 || true)
   [ -n "$line" ] || die "no ed25519 host key from $addr:$port"
   got=$(printf '%s\n' "$line" | ssh-keygen -lf - | awk '{print $2}')
-  [ "$got" = "$want" ] || die "host key of $addr is $got, not $want; not trusted"
-  known="$HOME/.ssh/known_hosts"
+  [ -z "$want" ] || [ "$got" = "$want" ] || die "host key of $addr:$port is $got, not $want; nothing was recorded"
+  known=${INFRA_KNOWN_HOSTS:-$HOME/.ssh/known_hosts}
   lookup=$addr; [ "$port" = 22 ] || lookup="[$addr]:$port"
-  if ssh-keygen -F "$lookup" -f "$known" >/dev/null 2>&1; then
-    note "$lookup already has an entry in $known"
-  else
-    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+  key=$(printf '%s\n' "$line" | awk '{print $2, $3}')
+  record() {
+    if [ -s "$known" ] && [ -n "$(tail -c 1 "$known")" ]; then printf '\n' >> "$known"; fi
     printf '%s\n' "$line" >> "$known"
-    note "trusted $lookup $got in $known"
+  }
+  # ssh-keygen -F also finds hashed entries (HashKnownHosts); markers are not a host's own key.
+  recorded=$(ssh-keygen -F "$lookup" -f "$known" 2>/dev/null | grep -v '^[#@]' || true)
+  if [ -z "$recorded" ]; then
+    dir=$(dirname "$known")
+    [ -d "$dir" ] || { mkdir -p "$dir"; chmod 700 "$dir"; }
+    record
+    note "recorded $lookup $got in $known"
+  elif printf '%s\n' "$recorded" | awk -v key="$key" '($2 " " $3) == key { found = 1 } END { exit !found }'; then
+    note "$lookup is unchanged ($got) in $known"
+  else
+    was=$(printf '%s\n' "$recorded" | ssh-keygen -lf - | awk '{print $2}' | sort -u | paste -sd ' ' -)
+    # Removes every line of the host, hashed or not, and keeps the previous file as $known.old.
+    ssh-keygen -R "$lookup" -f "$known" >/dev/null 2>&1 || die "cannot remove the previous key of $lookup from $known"
+    record
+    note "warning: the host key of $lookup changed from $was to $got; replaced it in $known (the previous file is $known.old). If the host was not rebuilt, find out why before you connect."
   fi
   # The CLI records the same line for the workstation's own ssh (Windows).
   printf 'INFRA_KNOWN_HOST %s\n' "$line"

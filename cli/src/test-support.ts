@@ -1,9 +1,23 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const COMMIT = 'a'.repeat(40);
+
+/** A known_hosts line for a fresh ed25519 key, as ssh-keyscan prints it: `<name> ssh-ed25519 <base64 blob>`. */
+export function hostKeyLine(name: string): string {
+  const raw = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const field = (bytes: Buffer): Buffer => Buffer.concat([Buffer.from([0, 0, 0, bytes.length]), bytes]);
+  return `${name} ssh-ed25519 ${Buffer.concat([field(Buffer.from('ssh-ed25519')), field(raw)]).toString('base64')}`;
+}
+
+/** A host name as HashKnownHosts writes it: |1|<salt>|<HMAC-SHA1 of the name>. */
+export function hashedName(name: string): string {
+  const salt = randomBytes(20);
+  return `|1|${salt.toString('base64')}|${createHmac('sha1', salt).update(name).digest('base64')}`;
+}
 
 export const MANIFEST_TEXT = `contract: 1
 project: demo

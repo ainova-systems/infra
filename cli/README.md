@@ -93,7 +93,7 @@ the variables, never per operator.
 | `infra plan <host> [--role <r>]... [--first-apply]` | the apply as `--check --diff`; writes nothing, so `--first-apply` is the dry run of a planned host |
 | `infra apply <host> [--role <r>]... [--yes] [--first-apply]` | the apply; asks first unless `--yes`, refuses without a terminal and without `--yes` |
 | `infra run <playbook> <host>` | one of the project's own playbooks, top level of its Ansible directory |
-| `infra trust <host> SHA256:<fp>` | records the host key only when it matches a fingerprint read out of band, for Ansible and the operator's ssh |
+| `infra trust <host> [SHA256:<fingerprint>]` | records the ed25519 key the host presents, for Ansible and the operator's ssh, and prints its fingerprint; an unchanged key writes nothing, and a changed key is replaced with a warning naming the old and the new fingerprint (below); with a fingerprint, any other key is refused and nothing is written |
 | `infra ssh <host> [-- <command>]` | the admin account |
 | `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code] [--project <p>]` | the coding account of a dev host; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH (direct targets); the target is the current project's, else the one linked project's that declares it, and `--project` takes only that project's |
 | `infra ui [<ui>] [--target <t>]` | every UI of this project and the linked ones, with its target and URL, or opens one: the current project's first, and a name two targets declare needs `--target` |
@@ -147,7 +147,12 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
   drop the host's own lines, and every other line stays byte for byte. An edit that would not parse to exactly the
   intended manifest is refused and writes nothing.
 - `host_base` is never applied to the machine running Ansible (machine-id comparison, tagged `host_base`).
-- Host keys are strict: a host never reached is recorded with `infra trust` and a fingerprint confirmed out of band.
+- Host keys are strict: every connection needs the host's recorded key, and only `infra trust` writes one.
+  `infra trust <host>` accepts the key the host presents now (trust on first use). When a key is already recorded for
+  that address and port, the same key writes nothing; a changed key prints a warning naming the old and the new
+  fingerprint, then replaces every line of that host, the previous file kept as `known_hosts.old`.
+  `infra trust <host> SHA256:<fingerprint>` refuses any other key and writes nothing, so a fingerprint read on the host
+  console still guards first contact where that matters.
 - A host with `github_actions_runner` gets short-lived registration and removal tokens from the operator's `gh` for
   the project's origin repository, through the environment of that run only.
 - Declared host secrets are typed without echo, or taken from the environment; they reach the run through its
@@ -184,3 +189,4 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
 | `INFRA_WSL_DISTRO`, `INFRA_WSL_MOUNT_ROOT` | the WSL distribution, and its drive mount root (default `/mnt`) |
 | `INFRA_CONFIG_DIR` | where `infra link` records projects (default `%APPDATA%\infra` or `~/.config/infra`) |
 | `INFRA_NO_BROWSER` | any non-empty value: opening a UI prints its URL and starts no browser, even from a terminal |
+| `INFRA_KNOWN_HOSTS`, `INFRA_WINDOWS_KNOWN_HOSTS` | the files `infra trust` writes instead of `~/.ssh/known_hosts` on the Linux side and, on Windows, the workstation's `%USERPROFILE%\.ssh\known_hosts`; for tests and throwaway checks, since Ansible and ssh still read their defaults |
