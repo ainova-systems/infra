@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dev_workstation`: a pinned Node.js version installs again after NodeSource publishes a newer release: the apt preference names the pinned version instead of the repository, whose package-specific pin outranked the version the apt module requests. GitHub CLI is pinned by version the same way, which selects its pin only while its repository still serves it. Node.js is pinned to 26.14.0.
 - `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 - `collection/scripts/validate.sh` passes in the control container, whose image already holds the pinned collections, instead of failing to resolve them on a fresh checkout.
+- The CLI's runner installs the pinned dependency collections into its cache even where Ansible's default collection paths already hold them, as in the control container, instead of leaving the cache empty and every run unable to resolve them; a cache an earlier version left behind is installed again once.
 
 ## [0.5.4] - 2026-12-01
 
