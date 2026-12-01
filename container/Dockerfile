@@ -5,9 +5,10 @@
 FROM python:3.12.16-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54
 
 # OS packages come from the Debian release the base digest fixes: SSH client and git for
-# git-sourced collections; no compilers, no shells beyond the image default.
+# git-sourced collections, gpg and its agent for the signing-key probes of scripts/validate.sh;
+# no compilers, no shells beyond the image default.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client git ca-certificates \
+    && apt-get install -y --no-install-recommends openssh-client git ca-certificates gpg gpg-agent \
     && rm -rf /var/lib/apt/lists/*
 
 # ansible-core 2.21 is the newest line that runs on Python 3.12.

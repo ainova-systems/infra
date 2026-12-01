@@ -131,41 +131,8 @@
     group: root
     mode: "0755"
 
-- name: Download repository signing key candidate
-  ansible.builtin.get_url:
-    url: "{{ container_engine_apt_key_url }}"
-    dest: "{{ container_engine__key_candidate }}"
-    owner: root
-    group: root
-    mode: "0644"
-    force: false
-
-- name: Read signing key fingerprint
-  ansible.builtin.command:
-    argv: [gpg, --batch, --show-keys, --with-colons, "{{ container_engine__key_candidate }}"]
-  register: container_engine__key
-  changed_when: false
-  check_mode: false
-
-- name: Assert signing key fingerprint
-  ansible.builtin.assert:
-    that:
-      - >-
-        container_engine__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
-        | map(attribute=9) | first | default('') == container_engine_apt_key_fingerprint
-    fail_msg: >-
-      The downloaded signing key does not match container_engine_apt_key_fingerprint. Nothing was trusted;
-      investigate before removing {{ container_engine__key_candidate }}.
-    quiet: true
-
-- name: Install verified signing key
-  ansible.builtin.copy:
-    src: "{{ container_engine__key_candidate }}"
-    dest: "{{ container_engine__keyring }}"
-    remote_src: true
-    owner: root
-    group: root
-    mode: "0644"
+- name: Verify and install the repository signing key
+  ansible.builtin.include_tasks: signing_key.yml
 
 - name: Configure package source
   ansible.builtin.copy:
@@ -190,6 +157,16 @@
   register: container_engine__madison
   changed_when: false
   check_mode: false
+  when: not container_engine__key_pending | bool
+
+# A first install's dry run: the signed source is not readable before its key is trusted.
+- name: Report the engine packages a first install resolves
+  ansible.builtin.debug:
+    msg: >-
+      would install and hold {{ container_engine__packages.keys() | join(', ') }} at
+      {{ container_engine__packages.values() | map('regex_replace', '$', '*') | join(', ') }} from
+      {{ container_engine_apt_repo_url }} once the signing key is trusted
+  when: container_engine__key_pending | bool
 
 - name: Resolve pinned package versions
   ansible.builtin.set_fact:
@@ -201,6 +178,7 @@
       {%- set _ = out.append(r.item.key ~ '=' ~ (found | first | default('MISSING'))) -%}
       {%- endfor -%}
       {{ out }}
+  when: not container_engine__key_pending | bool
 
 - name: Assert every pinned version is available from the signed source
   ansible.builtin.assert:
@@ -208,6 +186,7 @@
       - container_engine__resolved | select('search', '=MISSING$') | list | length == 0
     fail_msg: "Pinned versions unavailable: {{ container_engine__resolved | select('search', '=MISSING$') | join(', ') }}"
     quiet: true
+  when: not container_engine__key_pending | bool
 
 # A rootless host never starts the system daemon, not even from package post-install hooks.
 - name: Mask system daemon units in rootless mode
@@ -223,12 +202,14 @@
     install_recommends: false
     allow_downgrade: false
     allow_change_held_packages: "{{ container_engine_allow_upgrade | bool }}"
+  when: not container_engine__key_pending | bool
 
 - name: Hold engine packages at the pin
   ansible.builtin.dpkg_selections:
     name: "{{ item }}"
     selection: hold
   loop: "{{ container_engine__packages.keys() | list }}"
+  when: not container_engine__key_pending | bool
 
 - name: Configure system daemon
   when: container_engine_mode == 'rootful'
@@ -261,6 +242,7 @@
         name: docker.service
         enabled: true
         state: started
+      when: not container_engine__key_pending | bool
 
 - name: Install rootless account wrapper
   ansible.builtin.template:

@@ -1,0 +1,58 @@
+---
+# The repository signing key: downloaded to a candidate file and trusted only when its primary fingerprint matches
+# the pin. Included from main.yml. In check mode on a host without the candidate - a first install - nothing is
+# downloaded: the run reports the key it would fetch and the fingerprint it would require, skips what needs the key
+# (container_engine__key_pending), and the dry run continues. A candidate that exists is verified as on an apply.
+- name: Read the signing key candidate
+  ansible.builtin.stat:
+    path: "{{ container_engine__key_candidate }}"
+    get_checksum: false
+  register: container_engine__key_candidate_stat
+
+- name: Report the signing key a first install downloads
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ container_engine_apt_key_url }} to {{ container_engine__key_candidate }} and trust it
+      only with primary fingerprint {{ container_engine_apt_key_fingerprint }}
+  register: container_engine__key_preview
+  when: container_engine__key_pending | bool
+
+- name: Download repository signing key candidate
+  ansible.builtin.get_url:
+    url: "{{ container_engine_apt_key_url }}"
+    dest: "{{ container_engine__key_candidate }}"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+  when: not container_engine__key_pending | bool
+
+- name: Read signing key fingerprint
+  ansible.builtin.command:
+    argv: [gpg, --batch, --show-keys, --with-colons, "{{ container_engine__key_candidate }}"]
+  register: container_engine__key
+  changed_when: false
+  check_mode: false
+  when: not container_engine__key_pending | bool
+
+- name: Assert signing key fingerprint
+  ansible.builtin.assert:
+    that:
+      - >-
+        container_engine__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
+        | map(attribute=9) | first | default('') == container_engine_apt_key_fingerprint
+    fail_msg: >-
+      The downloaded signing key does not match container_engine_apt_key_fingerprint. Nothing was trusted;
+      investigate before removing {{ container_engine__key_candidate }}.
+    quiet: true
+  when: not container_engine__key_pending | bool
+
+- name: Install verified signing key
+  ansible.builtin.copy:
+    src: "{{ container_engine__key_candidate }}"
+    dest: "{{ container_engine__keyring }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: not container_engine__key_pending | bool
