@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
+
 ## [0.5.4] - 2026-12-01
 
 ### Added

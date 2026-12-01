@@ -37,6 +37,27 @@ connect:
   demo2: { host: demo-dev-01, account: other }
 `;
 
+/**
+ * Runs with stdout taken as a terminal or not and INFRA_NO_BROWSER as given (undefined: unset), then restores both,
+ * so whether the browser may open never depends on how or where the tests run.
+ */
+export async function withTerminal<T>(terminal: boolean, noBrowser: string | undefined, run: () => Promise<T>): Promise<T> {
+  const ownTTY = Object.hasOwn(process.stdout, 'isTTY');
+  const isTTY = process.stdout.isTTY;
+  const env = process.env.INFRA_NO_BROWSER;
+  process.stdout.isTTY = terminal;
+  if (noBrowser === undefined) delete process.env.INFRA_NO_BROWSER;
+  else process.env.INFRA_NO_BROWSER = noBrowser;
+  try {
+    return await run();
+  } finally {
+    if (ownTTY) process.stdout.isTTY = isTTY;
+    else Reflect.deleteProperty(process.stdout, 'isTTY');
+    if (env === undefined) delete process.env.INFRA_NO_BROWSER;
+    else process.env.INFRA_NO_BROWSER = env;
+  }
+}
+
 /** A conforming project in a fresh Git repository; files overrides or adds (null removes). */
 export function fixtureProject(files: Record<string, string | null> = {}): { root: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'infra-fixture-'));

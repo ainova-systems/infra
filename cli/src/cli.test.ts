@@ -9,7 +9,7 @@ import { fullApply, main, parseArgs, runs, TAILS, UPGRADE_ARGS } from './cli.ts'
 import { processes } from './connect.ts';
 import { readRegistry } from './registry.ts';
 import type { RunRequest } from './runner.ts';
-import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
+import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
 
 async function inProject<T>(root: string, run: () => Promise<T>): Promise<T> {
   const previous = process.cwd();
@@ -348,7 +348,7 @@ function uiFixture(port: number, command = 'ops') {
   });
 }
 
-/** Runs with an empty registry and profile directory, the browser recorded instead of started. */
+/** Runs at a terminal with an empty registry and profile directory, the browser recorded instead of started. */
 async function operator<T>(run: (dirs: { config: string; profiles: string; browser: string[] }) => Promise<T>): Promise<T> {
   const config = mkdtempSync(join(tmpdir(), 'infra-config-'));
   const profiles = mkdtempSync(join(tmpdir(), 'infra-profiles-'));
@@ -358,7 +358,7 @@ async function operator<T>(run: (dirs: { config: string; profiles: string; brows
   process.env.INFRA_PROFILE_DIR = profiles;
   processes.browser = (url) => void browser.push(url);
   try {
-    return await run({ config, profiles, browser });
+    return await withTerminal(true, undefined, () => run({ config, profiles, browser }));
   } finally {
     processes.browser = original;
     delete process.env.INFRA_CONFIG_DIR;

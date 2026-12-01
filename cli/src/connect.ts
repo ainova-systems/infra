@@ -93,7 +93,20 @@ function openBrowser(url: string): void {
   child.unref();
 }
 
-/** The processes connect starts; tests replace them to see a tunnel without ssh or a browser. */
+/**
+ * Why no browser opens, or undefined when one may: only a person at a terminal gets one. INFRA_NO_BROWSER set to
+ * anything opts out, and output that is not a terminal - an agent, a script, a pipe - never opens one.
+ */
+export function browserRefusal(env: NodeJS.ProcessEnv = process.env, terminal = process.stdout.isTTY === true): string | undefined {
+  if (env.INFRA_NO_BROWSER) return 'INFRA_NO_BROWSER is set';
+  if (!terminal) return 'the output is not a terminal';
+  return undefined;
+}
+
+/**
+ * The processes connect starts; tests replace them to see a tunnel without ssh or a browser. The browser starts only
+ * through openBrowserAt, after browserRefusal.
+ */
 export const processes = {
   ssh: (args: string[]): ChildProcess => spawn('ssh', args, { stdio: 'inherit' }),
   browser: openBrowser,
@@ -216,15 +229,19 @@ function listening(port: number): Promise<boolean> {
   });
 }
 
+/** Prints the UI's URL and opens it in the browser, unless browserRefusal names a reason, which stderr states. */
 function openBrowserAt(ui: Ui): void {
   process.stdout.write(`${uiUrl(ui)}\n`);
-  processes.browser(uiUrl(ui));
+  const refusal = browserRefusal();
+  if (refusal) note(`no browser opened because ${refusal}`);
+  else processes.browser(uiUrl(ui));
 }
 
 /**
  * Opens a UI in the browser. A local port that already listens is taken as the UI's open tunnel: only the browser
  * opens, and the operator env is not read. Otherwise the tunnel of the web action starts, the browser opens once
- * the local port listens, and the tunnel stays until Ctrl+C.
+ * the local port listens, and the tunnel stays until Ctrl+C. Without a terminal or with INFRA_NO_BROWSER set, the
+ * URL is printed and no browser opens; the tunnel behaves the same.
  */
 export async function openUi(project: Project, target: ConnectTarget, ui: Ui): Promise<number> {
   if (await listening(ui.port)) {
