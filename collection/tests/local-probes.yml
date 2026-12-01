@@ -619,6 +619,27 @@
         that:
           - agent_workstation__herdr_workdir == '%h'
 
+    - name: Assert the Herdr unit loads the toolchain environment, and only an optional file
+      vars:
+        agent_workstation__account: {name: gamma}
+        local_probes_herdr_unit: "{{ lookup('ansible.builtin.template', '../roles/agent_workstation/templates/herdr.service.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_herdr_unit.splitlines() | select('match', '^EnvironmentFile=') | list
+            == ['EnvironmentFile=-/etc/dev-workstation/toolchain.env']
+        fail_msg: "{{ local_probes_herdr_unit }}"
+
+    - name: Assert the Herdr unit loads no environment file when none is declared
+      vars:
+        agent_workstation__account: {name: gamma}
+        agent_workstation_herdr_environment_files: []
+        local_probes_herdr_unit: "{{ lookup('ansible.builtin.template', '../roles/agent_workstation/templates/herdr.service.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_herdr_unit.splitlines() | select('match', '^EnvironmentFile=') | list | length == 0
+        fail_msg: "{{ local_probes_herdr_unit }}"
+
     - name: Resolve a command the way the external coding-CLI check does
       ansible.builtin.command:
         expand_argument_vars: false

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `agent_workstation`: the Herdr service loads `dev_workstation`'s toolchain environment (`agent_workstation_herdr_environment_files`), so the agents it starts get `DOTNET_ROOT` and `dev_workstation_environment` like a login shell does; a running console picks it up at its next restart, and the check fails while the loaded unit lacks a listed file.
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
 
 ## [0.5.4] - 2026-12-01
