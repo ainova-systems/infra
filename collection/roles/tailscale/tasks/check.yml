@@ -70,8 +70,8 @@
 - name: Report a host that has not joined the tailnet
   ansible.builtin.debug:
     msg: >-
-      tailscale: not joined ({{ tailscale__backend }}). The owner runs `sudo tailscale up` on the host once, with no
-      route or exit node flags. This is reported, not failed.
+      tailscale: not joined ({{ tailscale__backend }}). The owner runs `sudo tailscale up --netfilter-mode=off` on the
+      host once, with no route or exit node flags. This is reported, not failed.
   when: tailscale__backend != 'Running'
 
 - name: Assert tailscale controls
@@ -81,21 +81,26 @@
     fail_msg: "tailscale FAILED: {{ tailscale__failures | join('; ') }}"
     success_msg: >-
       tailscale OK: {{ tailscale_version }} held, daemon running, {{ tailscale__backend }}, no advertised route,
-      inbound {{ tailscale__allow | map(attribute='port') | join(', ') }} on {{ tailscale_interface }} only
+      netfilter left to ufw, inbound {{ tailscale__allow | map(attribute='port') | join(', ') }} on
+      {{ tailscale_interface }} only
   vars:
+    tailscale__key_listing: "{{ tailscale__keyring_read.stdout_lines | default([]) }}"
     tailscale__failures_text: >-
       {{ '' if tailscale__package.stdout | default('') == tailscale_version ~ ' hold ok installed'
          else 'client is not ' ~ tailscale_version ~ ' installed and held (' ~ (tailscale__package.stdout | default('missing', true)) ~ ');' }}
-      {{- '' if tailscale__keyring_read.stdout_lines | default([]) | select('match', '^fpr:') | map('split', ':')
-                | map(attribute=9) | first | default('') == tailscale_apt_key_fingerprint
-         else ' keyring ' ~ tailscale__keyring ~ ' is not the pinned key;' }}
+      {{- '' if tailscale__key_is_pinned | bool
+         else ' keyring ' ~ tailscale__keyring ~ ' is not the pinned key alone;' }}
       {{- '' if (tailscale__source_read.stdout | default('') | trim) == (tailscale__source_line | trim)
          else ' ' ~ tailscale__source_file ~ ' differs from the role;' }}
       {{- '' if 'UnitFileState=enabled' in tailscale__daemon.stdout_lines | default([])
                 and 'ActiveState=active' in tailscale__daemon.stdout_lines | default([])
          else ' tailscaled is not enabled and active;' }}
-      {{- '' if tailscale__advertised | length == 0
+      {{- ' the client preferences are unreadable, so routes and netfilter are unchecked;' if not tailscale__prefs_readable | bool
+         else '' if tailscale__advertised | length == 0
          else ' the host advertises ' ~ (tailscale__advertised | join(', ')) ~ ' to the tailnet: no route and no exit node are allowed;' }}
+      {{- '' if not tailscale__prefs_readable | bool or tailscale__netfilter_mode | int == 0
+         else ' the client manages netfilter (mode ' ~ tailscale__netfilter_mode ~ ') and accepts every inbound packet on '
+              ~ tailscale_interface ~ ' ahead of ufw: re-apply the role, and join with --netfilter-mode=off;' }}
       {%- for allow in tailscale__allow_missing %} inbound {{ allow }} on {{ tailscale_interface }} is not allowed;
       {%- endfor -%}
     tailscale__failures: "{{ (tailscale__failures_text | default('', true)).split(';') | map('trim') | select | list }}"

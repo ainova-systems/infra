@@ -1,6 +1,7 @@
 ---
 # Apply. Idempotent and fail-closed: inputs and the signing key are verified before anything is trusted. Joining the
-# tailnet is never done here: the owner runs `sudo tailscale up` once, and the check reports until then.
+# tailnet is never done here: the owner runs `sudo tailscale up --netfilter-mode=off` once, and the check reports
+# until then.
 
 - name: Validate host and inputs
   ansible.builtin.include_tasks: assert.yml
@@ -47,22 +48,23 @@
         force: true
       changed_when: false
 
-    - name: Read the candidate's primary fingerprint
+    - name: Read the candidate's keys
       ansible.builtin.command:
         argv: [gpg, --batch, --show-keys, --with-colons, "{{ tailscale__key_candidate }}"]
       register: tailscale__key
       changed_when: false
       check_mode: false
 
-    - name: Assert the candidate is the pinned key
+    - name: Assert the candidate is the pinned key alone
       ansible.builtin.assert:
         that:
-          - >-
-            tailscale__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
-            | map(attribute=9) | first | default('') == tailscale_apt_key_fingerprint
+          - tailscale__key_is_pinned | bool
         fail_msg: >-
-          The signing key at {{ tailscale__key_url }} is not {{ tailscale_apt_key_fingerprint }}; nothing was trusted.
+          The signing key file at {{ tailscale__key_url }} is not the key {{ tailscale_apt_key_fingerprint }} alone;
+          nothing was trusted.
         quiet: true
+      vars:
+        tailscale__key_listing: "{{ tailscale__key.stdout_lines }}"
 
     - name: Install the verified key
       ansible.builtin.copy:
@@ -82,18 +84,13 @@
         mode: "0644"
       register: tailscale__source
 
-    - name: Release the hold for a pin change
-      ansible.builtin.dpkg_selections:
-        name: tailscale
-        selection: install
-      changed_when: false
-      failed_when: false
-
+    # The hold stays in place: a pin change moves the held package, and a failed install leaves it held.
     - name: Install the pinned client
       ansible.builtin.apt:
         name: "tailscale={{ tailscale_version }}"
         state: present
         allow_downgrade: true
+        allow_change_held_packages: true
         install_recommends: false
         update_cache: "{{ tailscale__source is changed }}"
 
@@ -107,6 +104,23 @@
         name: tailscaled.service
         enabled: true
         state: started
+
+    - name: Read the client preferences
+      ansible.builtin.command:
+        argv: [tailscale, debug, prefs]
+      register: tailscale__prefs
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # The client's default netfilter mode accepts every inbound packet on the tailnet interface ahead of ufw, which
+    # would open every listening port to the tailnet. Off leaves ufw the host's only firewall; the setting is local
+    # and joins nothing.
+    - name: Leave the firewall to ufw
+      ansible.builtin.command:
+        argv: [tailscale, set, --netfilter-mode=off]
+      changed_when: true
+      when: tailscale__netfilter_mode | int != 0
 
 # Bound to the tailnet interface: a packet from any other network never matches, whatever its source address.
 - name: Allow inbound ports on the tailnet interface only

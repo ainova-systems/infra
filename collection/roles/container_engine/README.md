@@ -39,7 +39,8 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04 on x86_64 or aarch64 (`
 
 - An installed engine at another version fails the run; moving it is an explicit pin change with
   `container_engine_allow_upgrade` for that run, because an upgrade restarts every container.
-- The signing key is downloaded to a candidate file and trusted only when its primary fingerprint matches.
+- The signing key is downloaded to a candidate file and trusted only when it holds one primary key and that key's
+  fingerprint matches the pin: apt would trust every primary key in the file.
 - A dry run (`--check`) on a host without that candidate, a first install, downloads nothing: it reports the key URL
   and the fingerprint it would require and the packages it would install, skips what needs the key or the installed
   engine (version resolution, packages, holds, starting the daemons and their cleanup timers), and continues. A

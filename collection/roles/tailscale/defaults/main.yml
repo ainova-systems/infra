@@ -1,8 +1,9 @@
 ---
 # tailscale: the Tailscale client from the vendor's signed apt repository at a pinned version, its daemon, and inbound
-# ports opened on the tailnet interface only. Joining the tailnet is the owner's: `sudo tailscale up` on the host,
-# once; the role never handles an auth key. The host stays a plain member: the check fails while it advertises a
-# route or an exit node, so the host's other networks never reach the tailnet through it.
+# ports opened on the tailnet interface only, with the client's netfilter mode off so that ufw decides every port.
+# Joining the tailnet is the owner's: `sudo tailscale up --netfilter-mode=off` on the host, once; the role never
+# handles an auth key. The host stays a plain member: the check fails while it advertises a route or an exit node, so
+# the host's other networks never reach the tailnet through it.
 
 tailscale_version: 1.104.7
 tailscale_apt_repo_url: https://pkgs.tailscale.com/stable/ubuntu

@@ -94,6 +94,54 @@
                   - ansible_failed_task.name == 'Assert signing key fingerprint'
                   - container_engine__key.stdout is search('^fpr:', multiline=True)
                 fail_msg: "the probe stopped at {{ ansible_failed_task.name }}"
+
+        - name: Generate a second throwaway key
+          ansible.builtin.command:
+            argv: [gpg, --batch, --pinentry-mode, loopback, --passphrase, "", --quick-gen-key, infra second key probe, ed25519, sign, never]
+          changed_when: true
+          check_mode: false
+
+        - name: Read the first throwaway key's fingerprint
+          ansible.builtin.command:
+            argv: [gpg, --batch, --with-colons, --list-keys, infra key probe]
+          register: check_mode_probes_first_key
+          changed_when: false
+          check_mode: false
+
+        - name: Export both throwaway keys, the first one first, as one candidate
+          ansible.builtin.command:
+            argv: [gpg, --batch, --armor, --output, "{{ check_mode_probes_dir.path }}/bundle.asc", --export, infra key probe, infra second key probe]
+          changed_when: true
+          check_mode: false
+
+        # The pin names the first key, so only the count of primary keys can refuse the file.
+        - name: Run the signing key tasks in check mode against the pinned key followed by another primary key
+          vars:
+            check_mode_probes_pin: >-
+              {{ check_mode_probes_first_key.stdout_lines | select('match', '^fpr:') | map('split', ':')
+                 | map(attribute=9) | first }}
+          block:
+            - name: Run container_engine's signing key tasks with the two-key candidate
+              ansible.builtin.include_role:
+                name: ainova.infra.container_engine
+                tasks_from: signing_key
+              vars:
+                container_engine__key_candidate: "{{ check_mode_probes_dir.path }}/bundle.asc"
+                container_engine_apt_key_fingerprint: "{{ check_mode_probes_pin }}"
+
+            - name: Fail when a file with a further primary key was accepted
+              ansible.builtin.fail:
+                msg: the signing key assert accepted the pinned key followed by another primary key
+          rescue:
+            - name: Assert the assert refused the two-key candidate whose first key is the pinned one
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert signing key fingerprint'
+                  - container_engine__key.stdout_lines | select('match', '^pub:') | list | length == 2
+                  - >-
+                    container_engine__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
+                    | map(attribute=9) | first == check_mode_probes_pin
+                fail_msg: "the probe stopped at {{ ansible_failed_task.name }}"
       always:
         - name: Stop the throwaway key's agent
           ansible.builtin.command:

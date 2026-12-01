@@ -28,6 +28,22 @@ tailscale__allow_missing: >-
   {%- endfor -%}
   {{ out }}
 
-# Routes the host advertises to the tailnet, from `tailscale debug prefs`; an exit node advertises 0.0.0.0/0 and ::/0.
+# A `gpg --show-keys --with-colons` listing (tailscale__key_listing, set where the file is read) that holds exactly one
+# primary key, the pinned one; its subkeys are allowed. apt would trust a further primary key in the file as well.
+tailscale__key_is_pinned: >-
+  {{ (tailscale__key_listing | select('match', '^pub:') | list | length) == 1
+     and (tailscale__key_listing | select('match', '^fpr:') | map('split', ':') | map(attribute=9) | first
+          | default('')) == tailscale_apt_key_fingerprint }}
+
+# The client preferences, from `tailscale debug prefs`: readable whenever the daemon answers, joined or not.
+tailscale__prefs_readable: >-
+  {{ tailscale__prefs.rc | default(1) == 0 and (tailscale__prefs.stdout | default('') | trim).startswith('{') }}
+
+# Routes the host advertises to the tailnet; an exit node advertises 0.0.0.0/0 and ::/0.
 tailscale__advertised: >-
   {{ ((tailscale__prefs.stdout | default('{}', true) | from_json).AdvertiseRoutes | default([], true)) }}
+
+# The client's netfilter mode: 0 off, 1 nodivert, 2 on (its default), -1 unread. On, it accepts every inbound packet
+# on the tailnet interface ahead of ufw; the role keeps it off so that ufw is the host's only firewall.
+tailscale__netfilter_mode: >-
+  {{ (tailscale__prefs.stdout | default('{}', true) | from_json).NetfilterMode | default(-1) }}

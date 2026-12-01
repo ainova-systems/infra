@@ -11,27 +11,33 @@ Apply after `host_base`, which enables `ufw`; this role only adds allows.
 
 | Tasks | Effect |
 |---|---|
-| `main` | Verifies the repository signing key against its pinned fingerprint before trusting it, writes the package source, installs the client at `tailscale_version` and holds it, runs `tailscaled`, and allows SSH and `tailscale_firewall_allow` inbound on the tailnet interface only. Never joins the tailnet |
-| `check` | Read-only. Client installed at the pin and held, keyring and source equal to the role's, daemon enabled and active, no advertised route or exit node, each allow present on the interface; one assert lists every failed control. A host not joined yet is reported, not failed |
+| `main` | Verifies that the repository key file holds the pinned key alone before trusting it, writes the package source, installs the client at `tailscale_version` and holds it, runs `tailscaled` with its netfilter mode off, and allows SSH and `tailscale_firewall_allow` inbound on the tailnet interface only. Never joins the tailnet |
+| `check` | Read-only. Client installed at the pin and held, keyring the pinned key alone and source equal to the role's, daemon enabled and active, client preferences readable, no advertised route or exit node, netfilter mode off, each allow present on the interface; one assert lists every failed control. A host not joined yet is reported, not failed |
 
 ## Joining
 
 The owner joins each host once, on the host:
 
 ```text
-sudo tailscale up
+sudo tailscale up --netfilter-mode=off
 ```
 
 It prints a login link; the node then appears in the tailnet's admin console, where its access rules (ACLs) and key
 expiry are managed. Pass no `--advertise-routes` and no `--advertise-exit-node`: the check fails while the host
 advertises either, because the host's other networks would then reach the tailnet through it.
 
+Keep `--netfilter-mode=off`: a plain `tailscale up` resets the mode the role set to the client's default, which
+accepts every inbound packet on the tailnet interface ahead of `ufw` and so offers every listening port to the
+tailnet. The check fails until the role is applied again.
+
 ## Closing the other networks
 
 The allows here are bound to the interface, so a packet from any other network never matches them, whatever its
-source address. Once the host has joined, a port reached through the tailnet can leave `host_base_firewall_allow`
-and be removed with `host_base_firewall_remove`. SSH from a local network (`host_base_ssh_allow_from`) may stay as
-the way in when the tailnet is down: `host_base` keeps it key-only.
+source address, and with the client's netfilter mode off `ufw` is the only firewall on the tailnet interface too:
+the tailnet's access rules decide which devices reach the host, the allows here decide which ports. Once the host
+has joined, a port reached through the tailnet can leave `host_base_firewall_allow` and be removed with
+`host_base_firewall_remove`. SSH from a local network (`host_base_ssh_allow_from`) may stay as the way in when the
+tailnet is down: `host_base` keeps it key-only.
 
 ## Variables
 
@@ -47,7 +53,8 @@ the way in when the tailnet is down: `host_base` keeps it key-only.
 
 | Control | How |
 |---|---|
-| Authentic packages | The key is downloaded to a candidate and trusted only at its pinned fingerprint; the source is signed by that keyring alone |
+| Authentic packages | The key is downloaded to a candidate and trusted only when it holds one primary key, at the pinned fingerprint; the source is signed by that keyring alone |
 | No auth key in the repository | Joining is the owner's interactive step; the role never handles a key |
-| Plain member | The check fails while the host advertises a route or an exit node |
+| Plain member | The check fails while the host advertises a route or an exit node, or while its preferences cannot be read |
 | Tailnet-only ports | Allows are bound to `tailscale_interface`, never to a source range |
+| Only the declared ports | The client's netfilter mode is off, so `ufw` decides every inbound port on the tailnet interface; the check fails while the mode is not off |
