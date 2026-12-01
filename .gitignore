@@ -11,3 +11,12 @@ node_modules/
 dist/
 *.tgz
 *.tsbuildinfo
+# Intelligence generated state and tool output
+.intelligence/
+intelligence/rules/*.local.md
+intelligence/agents/*.local.md
+intelligence/skills/*.local/
+CLAUDE.md
+.claude/*
+!.claude/
+!.claude/settings.json

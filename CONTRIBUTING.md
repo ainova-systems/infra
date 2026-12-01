@@ -64,10 +64,12 @@ address, organization, service, provider or topology stays in the project.
 
 ## Releases
 
-Cut by the maintainer from `main`, one tag `vX.Y.Z` for the CLI, the collection and the packs
-([decision 0001](decisions/0001-one-repository-one-version.md)). Set the version in `cli/package.json` and
-`collection/galaxy.yml`, promote `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` after reconciling it against
-`git log <last-tag>..HEAD`, tag annotated, push, and create the release with `gh release create vX.Y.Z --verify-tag`.
+Cut by the maintainer, one tag `vX.Y.Z` for the CLI, the collection and the packs
+([decision 0001](decisions/0001-one-repository-one-version.md)). `main` is protected, so the release change-set lands
+through a pull request: on a `release/X.Y.Z` branch from `main`, set the version in `cli/package.json`,
+`cli/package-lock.json` and `collection/galaxy.yml`, promote `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` after
+reconciling it against `git log <last-tag>..HEAD`, and open the pull request. After it merges with CI green, create the
+annotated tag on its commit on `main`, push the tag, and create the release with `gh release create vX.Y.Z --verify-tag`.
 Publishing the release publishes the CLI to npm ([decision 0005](decisions/0005-publish-npm-through-trusted-publishing.md)).
 Pre-1.0, breaking changes (a renamed variable, a changed default with effect on hosts, a manifest change) bump the minor.
 

@@ -2,3 +2,24 @@
 .tmp
 .ansible
 *.tar.gz
+# Intelligence development context and generated output
+.intelligence
+.intelligence/**
+intelligence.yaml
+intelligence.lock
+intelligence
+intelligence/**
+AGENTS.md
+AGENTS.md/**
+.claude
+.claude/**
+.claude/rules
+.claude/rules/**
+.claude/agents
+.claude/agents/**
+.claude/skills
+.claude/skills/**
+CLAUDE.md
+CLAUDE.md/**
+.claude/commands
+.claude/commands/**
