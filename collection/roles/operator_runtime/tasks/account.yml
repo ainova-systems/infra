@@ -26,6 +26,36 @@
       is a link or a file; move it away deliberately.
     quiet: true
 
+# Before the first change of the account: in manual mode it must already have the CLI.
+- name: Read the CLI of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - env
+      - -i
+      - HOME={{ operator_runtime__home }}
+      - PATH={{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}
+      - sh
+      - -c
+      - command -v operator
+  register: operator_runtime__cli
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Assert the CLI is on the service PATH for {{ operator_runtime__account }}
+  ansible.builtin.assert:
+    that:
+      - operator_runtime__cli.rc == 0 or (operator_runtime_update_mode == 'channel' and not ansible_check_mode)
+    fail_msg: >-
+      operator is not on the service PATH of {{ operator_runtime__account }}. Install it in that account
+      (npm install --global --prefix ~/.local {{ operator_runtime_package }}, or a local build), or set
+      operator_runtime_update_mode: channel.
+    quiet: true
+
 - name: Keep the user manager running without a login for {{ operator_runtime__account }}
   ansible.builtin.command:
     argv: [loginctl, enable-linger, "{{ operator_runtime__account }}"]
@@ -100,25 +130,6 @@
         state: absent
       loop: [service, timer]
 
-- name: Read the CLI of {{ operator_runtime__account }}
-  ansible.builtin.command:
-    argv:
-      - runuser
-      - -u
-      - "{{ operator_runtime__account }}"
-      - --
-      - env
-      - -i
-      - HOME={{ operator_runtime__home }}
-      - PATH={{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}
-      - sh
-      - -c
-      - command -v operator
-  register: operator_runtime__cli
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
 # channel: an account without a CLI gets the channel's release, so its service can start.
 - name: Install the first CLI of {{ operator_runtime__account }}
   ansible.builtin.command:
@@ -134,16 +145,6 @@
     - operator_runtime_update_mode == 'channel'
     - operator_runtime__cli.rc != 0
     - not ansible_check_mode
-
-- name: Assert the CLI is on the service PATH for {{ operator_runtime__account }}
-  ansible.builtin.assert:
-    that:
-      - operator_runtime__cli.rc == 0 or (operator_runtime_update_mode == 'channel' and not ansible_check_mode)
-    fail_msg: >-
-      operator is not on the service PATH of {{ operator_runtime__account }}. Install it in that account
-      (npm install --global --prefix ~/.local {{ operator_runtime_package }}, or a local build), or set
-      operator_runtime_update_mode: channel.
-    quiet: true
 
 # enabled + started never restarts a running daemon.
 - name: Run the services of {{ operator_runtime__account }}

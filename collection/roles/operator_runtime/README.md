@@ -31,7 +31,7 @@ detached. `operator pause --wait` first lets them end, for a restart of the host
 
 | `operator_runtime_update_mode` | Who keeps the CLI current |
 |---|---|
-| `manual` (default) | The account, as above. The role only requires the CLI on the service `PATH` and fails naming the install command when it is missing |
+| `manual` (default) | The account, as above. The role only requires the CLI on the service `PATH` and, when it is missing, fails naming the install command before it changes the account |
 | `channel` | A user timer every `operator_runtime_update_interval_hours` installs the release of the npm dist-tag `operator_runtime_update_channel` when it is newer than the installed CLI, then restarts the account's instances (`try-restart`, so a stopped one stays stopped). An equal or newer local build stays: nothing is downgraded. Switching back to `manual` stops the timer and removes its units |
 
 ## Variables
@@ -42,7 +42,7 @@ detached. `operator pause --wait` first lets them end, for a restart of the host
 | `operator_runtime_path` | `~/.local/bin`, `~/.dotnet/tools`, system | Service `PATH`: the operator CLI and every CLI a job calls resolve on it; `~/` is the account's home |
 | `operator_runtime_update_mode` | `manual` | `manual` or `channel`, above |
 | `operator_runtime_package` | `@ainova-systems/operator` | npm package the updater installs |
-| `operator_runtime_update_channel` | `latest` | npm dist-tag followed in `channel` mode |
+| `operator_runtime_update_channel` | `latest` | npm dist-tag followed in `channel` mode. Only `X.Y.Z` releases: a tag on a prerelease (`-rc.N`) fails the update run, and an installed prerelease counts as its release |
 | `operator_runtime_update_interval_hours` | `4` | Hours between update runs, a divisor of 24; the timer fires at fixed hours and catches up after downtime |
 | `operator_runtime_update_randomized_delay` | `1h` | Spread of the update runs |
 | `operator_runtime_update_command` | `/usr/local/libexec/operator-runtime-update` | Root-owned updater the timers run as each account |

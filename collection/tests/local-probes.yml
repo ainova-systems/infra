@@ -786,6 +786,34 @@
         that:
           - operator_runtime__on_calendar == '*-*-* 00,04,08,12,16,20:00:00'
 
+    # A missing CLI in manual mode fails the account before lingering or any file it writes.
+    - name: Assert an account's CLI requirement precedes its first change
+      vars:
+        local_probes_account_tasks: "{{ lookup('ansible.builtin.file', '../roles/operator_runtime/tasks/account.yml') | from_yaml }}"
+        local_probes_cli_at: >-
+          {%- set ns = namespace(at=-1) -%}
+          {%- for task in local_probes_account_tasks -%}
+          {%-   if ns.at < 0 and 'operator_runtime__cli.rc' in (task.get('ansible.builtin.assert', {}).get('that', []) | join(' ')) -%}
+          {%-     set ns.at = loop.index0 -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ ns.at }}
+        # A task that only reads: a fact, a stat, an assertion, or a command that never reports a change.
+        local_probes_first_change_at: >-
+          {%- set ns = namespace(at=-1) -%}
+          {%- for task in local_probes_account_tasks -%}
+          {%-   set reads = task.keys() | intersect(['ansible.builtin.set_fact', 'ansible.builtin.stat', 'ansible.builtin.assert']) -%}
+          {%-   if ns.at < 0 and not reads and task.get('changed_when', true) is not sameas false -%}
+          {%-     set ns.at = loop.index0 -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ ns.at }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_cli_at | int >= 0
+          - local_probes_cli_at | int < local_probes_first_change_at | int
+        fail_msg: "CLI requirement at task {{ local_probes_cli_at }}, first change at task {{ local_probes_first_change_at }}"
+
     - name: Create a scratch directory for the updater
       ansible.builtin.tempfile:
         state: directory
