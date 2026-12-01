@@ -26,7 +26,8 @@
       is a link or a file; move it away deliberately.
     quiet: true
 
-# Before the first change of the account: in manual mode it must already have the CLI.
+# Before the first change of the account: in manual mode it must already have the CLI; channel mode installs
+# it, so a dry run of a first channel apply passes here too.
 - name: Read the CLI of {{ operator_runtime__account }}
   ansible.builtin.command:
     argv:
@@ -49,7 +50,7 @@
 - name: Assert the CLI is on the service PATH for {{ operator_runtime__account }}
   ansible.builtin.assert:
     that:
-      - operator_runtime__cli.rc == 0 or (operator_runtime_update_mode == 'channel' and not ansible_check_mode)
+      - operator_runtime__cli.rc == 0 or operator_runtime_update_mode == 'channel'
     fail_msg: >-
       operator is not on the service PATH of {{ operator_runtime__account }}. Install it in that account
       (npm install --global --prefix ~/.local {{ operator_runtime_package }}, or a local build), or set
