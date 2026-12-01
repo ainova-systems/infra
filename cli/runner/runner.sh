@@ -30,7 +30,8 @@ chmod 700 "$cache"
 hash12() { sha256sum "$1" | cut -c1-12; }
 
 # A host key: the one the host presents is recorded (with INFRA_TRUST_FINGERPRINT, only when it matches), an
-# unchanged key writes nothing, and a changed one replaces every line of the host with a warning naming both.
+# unchanged key writes nothing, and a changed one replaces every line of the host with a warning naming both. Only a
+# recorded key of the presented type is the host's key: lines of other types alone make it a first contact.
 if [ "$mode" = trust ]; then
   addr=${INFRA_TRUST_ADDRESS:-}; port=${INFRA_TRUST_PORT:-22}; want=${INFRA_TRUST_FINGERPRINT:-}
   [ -n "$addr" ] || die 'no address to trust'
@@ -46,8 +47,9 @@ if [ "$mode" = trust ]; then
     if [ -s "$known" ] && [ -n "$(tail -c 1 "$known")" ]; then printf '\n' >> "$known"; fi
     printf '%s\n' "$line" >> "$known"
   }
-  # ssh-keygen -F also finds hashed entries (HashKnownHosts); markers are not a host's own key.
-  recorded=$(ssh-keygen -F "$lookup" -f "$known" 2>/dev/null | grep -v '^[#@]' || true)
+  # ssh-keygen -F also finds hashed entries (HashKnownHosts); markers are not a host's own key, and a key of another
+  # type (an ecdsa line from an earlier ssh) is left as it is rather than read as a changed key.
+  recorded=$(ssh-keygen -F "$lookup" -f "$known" 2>/dev/null | grep -v '^[#@]' | awk -v type="${key%% *}" '$2 == type' || true)
   if [ -z "$recorded" ]; then
     dir=$(dirname "$known")
     [ -d "$dir" ] || { mkdir -p "$dir"; chmod 700 "$dir"; }

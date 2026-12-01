@@ -14,9 +14,12 @@ someone edited `known_hosts` by hand, and nothing said which key had been record
 ## Decision
 
 1. `infra trust <host>` records the ed25519 key the host presents now and prints its fingerprint: trust on first use.
-2. When a key is already recorded for that address and port, the same key writes nothing and says so. A different key
-   prints a warning naming the old and the new fingerprint, then replaces the host's entry: every line of that host is
-   removed, hashed or not, the new one is added, and the previous file is kept as `known_hosts.old`.
+2. Only a recorded key of the same type, ed25519, counts as the host's key. When one is recorded for that address and
+   port, the same key writes nothing and says so. A different ed25519 key prints a warning naming the old and the new
+   fingerprint, then replaces the host's entry: every line of that host is removed, hashed or not, the new one is
+   added, and the previous file is kept as `known_hosts.old`. A host recorded only with keys of other types, such as
+   an ecdsa line left by an earlier `ssh`, has no ed25519 key on record: its key is recorded as a first contact, with
+   no change warning, and the other lines stay as they are.
 3. `infra trust <host> SHA256:<fingerprint>` keeps its strict meaning: any other key is refused and nothing is
    written; a matching key is recorded or replaced as above.
 4. Both files follow these rules: the Linux side's `known_hosts`, which Ansible reads, and on Windows the

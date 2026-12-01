@@ -148,9 +148,11 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
   intended manifest is refused and writes nothing.
 - `host_base` is never applied to the machine running Ansible (machine-id comparison, tagged `host_base`).
 - Host keys are strict: every connection needs the host's recorded key, and only `infra trust` writes one.
-  `infra trust <host>` accepts the key the host presents now (trust on first use). When a key is already recorded for
-  that address and port, the same key writes nothing; a changed key prints a warning naming the old and the new
-  fingerprint, then replaces every line of that host, the previous file kept as `known_hosts.old`.
+  `infra trust <host>` accepts the ed25519 key the host presents now (trust on first use). When an ed25519 key is
+  already recorded for that address and port, the same key writes nothing; a different one prints a warning naming the
+  old and the new fingerprint, then replaces every line of that host, the previous file kept as `known_hosts.old`.
+  Keys of other types are not the host's recorded key: a host recorded only with those, such as an ecdsa line from an
+  earlier `ssh`, gets its ed25519 key recorded as a first contact, without a warning, and those lines stay.
   `infra trust <host> SHA256:<fingerprint>` refuses any other key and writes nothing, so a fingerprint read on the host
   console still guards first contact where that matters.
 - A host with `github_actions_runner` gets short-lived registration and removal tokens from the operator's `gh` for

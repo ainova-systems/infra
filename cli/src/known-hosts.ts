@@ -25,9 +25,10 @@ function names(field: string, name: string): boolean {
 export type Recorded = { state: 'recorded' } | { state: 'unchanged' } | { state: 'replaced'; previous: string[] };
 
 /**
- * Records a host key line as ssh-keyscan prints it, the same way the runner does with ssh-keygen: appended when no
- * line names the host, nothing written when one of its lines holds this key, and otherwise every line of the host
- * replaced by this one, the previous file kept as <file>.old. Comments, markers and other hosts' lines stay byte for byte.
+ * Records a host key line as ssh-keyscan prints it, the same way the runner does with ssh-keygen. Only the host's
+ * lines of this key type count: none - appended, the host's lines of other types kept; one holding this key - nothing
+ * written; otherwise every line of the host replaced by this one, the previous file kept as <file>.old. Comments,
+ * markers and other hosts' lines stay byte for byte.
  */
 export function recordKnownHost(file: string, line: string): Recorded {
   const [name, type, key] = fields(line);
@@ -41,13 +42,14 @@ export function recordKnownHost(file: string, line: string): Recorded {
     const trimmed = entry.trim();
     return trimmed !== '' && !trimmed.startsWith('#') && !trimmed.startsWith('@') && names(fields(trimmed)[0]!, name);
   };
-  const own = lines.filter(ofHost);
+  // A key of another type (an ecdsa line from an earlier ssh) is not this key changed: it stays as it is.
+  const own = lines.filter((entry) => ofHost(entry) && fields(entry)[1] === type);
   if (own.length === 0) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, append(text));
     return { state: 'recorded' };
   }
-  if (own.some((entry) => fields(entry)[1] === type && fields(entry)[2] === key)) return { state: 'unchanged' };
+  if (own.some((entry) => fields(entry)[2] === key)) return { state: 'unchanged' };
   copyFileSync(file, `${file}.old`);
   writeFileSync(file, append(lines.filter((entry) => !ofHost(entry)).join('\n')));
   return { state: 'replaced', previous: [...new Set(own.map(keyFingerprint))] };

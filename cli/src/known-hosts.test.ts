@@ -82,3 +82,29 @@ test('a changed key replaces every line of the host, plain, listed or hashed, an
     }
   }
 });
+
+test('a host recorded only with another key type gets this key as a first contact, and those lines stay', () => {
+  for (const name of [HOST, hashedName(HOST)]) {
+    scratch((dir) => {
+      const file = join(dir, 'known_hosts');
+      const before = [...others(), hostKeyLine(name, 'ecdsa'), ''].join('\n');
+      writeFileSync(file, before);
+      const line = hostKeyLine(HOST);
+      assert.deepEqual(recordKnownHost(file, line), { state: 'recorded' }, name);
+      assert.equal(readFileSync(file, 'utf8'), `${before}${line}\n`, name);
+      assert.equal(existsSync(`${file}.old`), false, name);
+    });
+  }
+});
+
+test('a changed key names only the previous key of its type and still replaces every line of the host', () => {
+  scratch((dir) => {
+    const file = join(dir, 'known_hosts');
+    const rest = others();
+    const old = hostKeyLine(HOST);
+    writeFileSync(file, [...rest, hostKeyLine(HOST, 'ecdsa'), old, ''].join('\n'));
+    const presented = hostKeyLine(HOST);
+    assert.deepEqual(recordKnownHost(file, presented), { state: 'replaced', previous: [keyFingerprint(old)] });
+    assert.equal(readFileSync(file, 'utf8'), [...rest, presented, ''].join('\n'));
+  });
+});

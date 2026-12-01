@@ -156,3 +156,34 @@ test('trust stops when the host presents no ed25519 key', { skip }, () => {
     assert.equal(existsSync(known), false);
   });
 });
+
+test('trust of a host recorded only with another key type records the key as a first contact and keeps those lines', { skip }, () => {
+  for (const name of [HOST, hashedName(HOST)]) {
+    withHost(({ known, present, trust }) => {
+      const before = [...others(), hostKeyLine(name, 'ecdsa'), ''].join('\n');
+      writeFileSync(known, before);
+      const line = hostKeyLine(HOST);
+      present(line);
+      const result = trust();
+      assert.equal(result.code, 0, result.stderr);
+      assert.ok(result.stderr.includes(`recorded ${HOST} ${keyFingerprint(line)} in `), result.stderr);
+      assert.doesNotMatch(result.stderr, /warning/);
+      assert.equal(readFileSync(known, 'utf8'), `${before}${line}\n`);
+      assert.equal(existsSync(`${known}.old`), false);
+    });
+  }
+});
+
+test('trust of a changed key names only the previous key of its type and still replaces every line of the host', { skip }, () => {
+  withHost(({ known, present, trust }) => {
+    const rest = others();
+    const old = hostKeyLine(HOST);
+    writeFileSync(known, [...rest, hostKeyLine(HOST, 'ecdsa'), old, ''].join('\n'));
+    const line = hostKeyLine(HOST);
+    present(line);
+    const result = trust();
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(result.stderr.includes(`changed from ${keyFingerprint(old)} to ${keyFingerprint(line)};`), result.stderr);
+    assert.equal(readFileSync(known, 'utf8'), [...rest, line, ''].join('\n'));
+  });
+});
