@@ -5,16 +5,16 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
-import { ACTIONS, adminSsh, connect, type Action } from './connect.ts';
+import { ACTIONS, adminSsh, connect, openUi, uiUrl, type Action } from './connect.ts';
 import { connection, IDENTITY_FILE, loadEnv } from './env.ts';
 import { bundle, type GenerateOptions } from './generate.ts';
 import { activateHost, addHost, removeHost, retireHost } from './hosts.ts';
 import { listRemote, lockProblems, parseVersion, pickTag, readLock, writeLock, type Lock } from './lock.ts';
 import { DEFAULT_SOURCE, findHost, loadProject, MANIFEST, type Host, type Project } from './manifest.ts';
-import { findTarget, link, readRegistry, unlink } from './registry.ts';
+import { findTarget, link, reachableUis, readRegistry, unlink } from './registry.ts';
 import { linuxPath, runRunner } from './runner.ts';
 import { hostSecrets, runnerTokens } from './secrets.ts';
-import { installShortcut } from './shortcut.ts';
+import { installShortcuts, type Shortcut } from './shortcut.ts';
 import { InfraError, isWindows, note, warn } from './util.ts';
 import { projectPlaybooks, validateProject } from './validate.ts';
 
@@ -42,9 +42,12 @@ Hosts (one host per run)
   infra render <host> --out <dir>     write the generated inventory and playbooks for inspection
 
 Operator
-  infra connect <target> [${ACTIONS.join('|')}] [<port>] [--local-port <n>]
+  infra connect <target> [${ACTIONS.join('|')}] [<port>|<ui>] [--local-port <n>]
+                                      web <port> tunnels a loopback port; ui lists the target's UIs, ui <ui> opens one
+  infra ui [<ui>] [--target <target>]   every UI of this and the linked projects, or open one
   infra link | infra unlink [<project>]   make this project's targets reachable from any directory
-  infra setup                         link this project and install the dev shortcut (dev <target> = infra connect)
+  infra setup                         link this project and install the shortcuts: dev = infra connect, ui = infra ui,
+                                      and each target's command = infra connect <target> ui
 
 Arguments after -- go to ansible-playbook (never --limit or --inventory). PowerShell drops a bare --, so without
 it they begin at the first argument the command does not take itself; for ssh, every word after the host.
@@ -462,19 +465,55 @@ function init(parsed: Parsed): number {
 
 async function connectCommand(parsed: Parsed): Promise<number> {
   only(parsed, ['local-port']);
-  const [name, actionText, portText] = positionals(parsed, 1, 3, `infra connect <target> [${ACTIONS.join('|')}] [<port>]`);
+  const [name, actionText, argument] = positionals(parsed, 1, 3, `infra connect <target> [${ACTIONS.join('|')}] [<port>|<ui>]`);
   const action = (actionText ?? 'connect') as Action;
   if (!ACTIONS.includes(action)) throw new InfraError(`unknown action '${actionText}' (${ACTIONS.join(', ')})`);
+  if (action === 'ui') {
+    if (parsed.flags.has('local-port')) throw new InfraError('port arguments belong to the web action');
+    const { project, target } = findTarget(name!);
+    return connect(project, target, action, argument === undefined ? {} : { ui: argument });
+  }
   const number = (text: string | undefined, what: string) => {
     if (text === undefined) return undefined;
     const value = Number(text);
     if (!Number.isInteger(value) || value < 1 || value > 65535) throw new InfraError(`${what} must be a port`);
     return value;
   };
-  const port = number(portText, 'the application port');
+  const port = number(argument, 'the application port');
   const localPort = number(flag(parsed, 'local-port'), '--local-port');
   const { project, target } = findTarget(name!);
   return connect(project, target, action, { ...(port !== undefined ? { port } : {}), ...(localPort !== undefined ? { localPort } : {}) });
+}
+
+/** Every UI with its target, or one opened: the current project's first, a name two targets declare is refused. */
+async function uiCommand(parsed: Parsed): Promise<number> {
+  only(parsed, ['target']);
+  const [name] = positionals(parsed, 0, 1, 'infra ui [<ui>] [--target <target>]');
+  const targetName = flag(parsed, 'target');
+  let entries = reachableUis();
+  if (targetName !== undefined) {
+    entries = entries.filter((entry) => entry.target.name === targetName);
+    if (entries.length === 0) throw new InfraError(`no connect target '${targetName}' with a ui in this project or a linked one`);
+  }
+  if (name === undefined) {
+    if (entries.length === 0) {
+      note("no connect target declares a ui in this project or a linked one ('infra link' in a project links it)");
+      return 0;
+    }
+    const rows = [['UI', 'TARGET', 'PROJECT', 'URL'], ...entries.map((entry) => [entry.ui.name, entry.target.name, entry.project.manifest.project, uiUrl(entry.ui)])];
+    const widths = [0, 1, 2].map((column) => Math.max(...rows.map((row) => row[column]!.length)) + 2);
+    process.stdout.write(rows.map((row) => row.map((cell, column) => (column < 3 ? cell.padEnd(widths[column]!) : cell)).join('')).join('\n') + '\n');
+    return 0;
+  }
+  let matches = entries.filter((entry) => entry.ui.name === name);
+  if (matches.some((entry) => entry.current)) matches = matches.filter((entry) => entry.current);
+  if (matches.length === 0) throw new InfraError(`no UI '${name}' (UIs: ${[...new Set(entries.map((entry) => entry.ui.name))].join(', ') || 'none'})`);
+  if (matches.length > 1) {
+    const targets = matches.map((entry) => `${entry.target.name} (${entry.project.manifest.project})`).join(', ');
+    throw new InfraError(`UI '${name}' is declared by the targets ${targets}; name one with --target <target>, or run it from its project`);
+  }
+  const [match] = matches;
+  return openUi(match!.project, match!.target, match!.ui);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -520,6 +559,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'connect':
       return connectCommand(parsed);
+    case 'ui':
+      return uiCommand(parsed);
     case 'host': {
       const [sub, id] = parsed.positional;
       const project = loadProject();
@@ -549,11 +590,13 @@ async function main(argv: string[]): Promise<number> {
       positionals(parsed, 0, 0, 'infra setup');
       const project = loadProject();
       link(project);
-      const changed = installShortcut();
+      const commands: Shortcut[] = project.manifest.connect.flatMap((target) => (target.command ? [{ name: target.command, target: target.name }] : []));
+      const changed = installShortcuts(project.manifest.project, commands);
       const targets = project.manifest.connect.map((t) => t.name);
       note(`linked ${project.manifest.project}${targets.length > 0 ? ` (targets: ${targets.join(', ')})` : ''}`);
-      if (isWindows) note(changed.length > 0 ? `dev shortcut written to ${changed.join(' and ')}; open a new terminal` : 'dev shortcut is current');
-      else note("add the shortcut to your shell: alias dev='infra connect'");
+      const names = ['dev', 'ui', ...commands.map((command) => command.name)].join(', ');
+      if (isWindows) note(changed.length > 0 ? `shortcuts ${names} written to ${changed.join(' and ')}; open a new terminal` : `shortcuts ${names} are current`);
+      else note(`add the shortcuts to your shell: alias dev='infra connect' ui='infra ui'${commands.map((command) => ` ${command.name}='infra connect ${command.target} ui'`).join('')}`);
       return 0;
     }
     case 'unlink': {

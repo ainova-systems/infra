@@ -23,9 +23,61 @@ test('reads a manifest with class defaults, groups, hooks, secrets and targets',
   assert.deepEqual(dev.before[0], { role: 'local_gateway', tasksFrom: 'preflight', tags: ['always'] });
   assert.deepEqual(dev.before[1]!.tags, ['local_gateway', 'container_engine']);
   assert.deepEqual(manifest.connect, [
-    { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true },
-    { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false },
+    { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true, ui: [] },
+    { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false, ui: [] },
   ]);
+});
+
+type Targets = Record<string, Record<string, unknown>>;
+
+test('a connect target names its loopback UIs and the command that opens them', () => {
+  const raw = base();
+  Object.assign((raw.connect as Targets).demo2!, { ui: { gatus: 5380, tomis: 5080 }, command: 'ops' });
+  (raw.connect as Targets).demo3 = { host: 'demo-staging-01', account: 'viewer', ui: { status: 5390 } };
+  const manifest = parseManifest(raw);
+  assert.deepEqual(manifest.connect[1], {
+    name: 'demo2',
+    host: 'demo-dev-01',
+    account: 'other',
+    direct: false,
+    ui: [
+      { name: 'gatus', port: 5380 },
+      { name: 'tomis', port: 5080 },
+    ],
+    command: 'ops',
+  });
+  assert.deepEqual(manifest.connect[2]!.ui, [{ name: 'status', port: 5390 }]);
+  assert.equal('command' in manifest.connect[2]!, false);
+});
+
+test('a UI port is a port, and the refusal names the entry', () => {
+  for (const port of ['abc', 70000, 0, 53.5, '5380']) {
+    const raw = base();
+    (raw.connect as Targets).demo2!.ui = { gatus: 5380, tomis: port };
+    assert.throws(() => parseManifest(raw), (error: Error) => error.message.includes(`connect.demo2.ui.tomis: ${JSON.stringify(port)} is not a port (1-65535)`), String(port));
+  }
+  const raw = base();
+  (raw.connect as Targets).demo2!.ui = { Gatus: 5380 };
+  assert.throws(() => parseManifest(raw), /connect\.demo2\.ui\.Gatus: UI names are lowercase kebab-case/);
+});
+
+test('a project command is a free name of a target with UIs, used once, and a local port reaches one host', () => {
+  const raw = base();
+  const targets = raw.connect as Targets;
+  Object.assign(targets.demo1!, { ui: { app: 5080 }, command: 'dev' });
+  Object.assign(targets.demo2!, { command: 'ops' });
+  targets.demo3 = { host: 'demo-staging-01', account: 'viewer', ui: { app: 5080 }, command: 'Bad' };
+  targets.demo4 = { host: 'demo-dev-01', account: 'viewer', ui: { same: 5080 }, command: 'ops' };
+  assert.throws(
+    () => parseManifest(raw),
+    (error: Error) =>
+      /connect\.demo1\.command: 'dev' is reserved \(dev, ui, infra\)/.test(error.message) &&
+      /connect\.demo2\.command: names the command of the UIs, but the target declares no ui/.test(error.message) &&
+      /connect\.demo3\.command: 'Bad' does not match/.test(error.message) &&
+      /connect\.demo3\.ui\.app: port 5080 is also connect\.demo1\.ui\.app on demo-dev-01; a local port reaches one host/.test(error.message) &&
+      /connect\.demo4\.command: 'ops' is also the command of connect\.demo2/.test(error.message) &&
+      !/demo4\.ui/.test(error.message),
+  );
 });
 
 test('collects every problem before failing', () => {

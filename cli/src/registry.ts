@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { loadProject, MANIFEST, type ConnectTarget, type Project } from './manifest.ts';
+import { loadProject, MANIFEST, type ConnectTarget, type Project, type Ui } from './manifest.ts';
 import { InfraError, findUp, isWindows } from './util.ts';
 
 /**
@@ -45,6 +45,26 @@ export function unlink(name: string): boolean {
   delete entries[name];
   writeRegistry(entries);
   return true;
+}
+
+/** A UI with the target that reaches it; current: declared by the project of the working directory. */
+export interface UiEntry {
+  project: Project;
+  target: ConnectTarget;
+  ui: Ui;
+  current: boolean;
+}
+
+/** Every UI of the current project, then of every other linked project. */
+export function reachableUis(cwd = process.cwd()): UiEntry[] {
+  const projects: { project: Project; current: boolean }[] = [];
+  if (findUp(cwd, MANIFEST)) projects.push({ project: loadProject(cwd), current: true });
+  for (const [linked, root] of Object.entries(readRegistry())) {
+    if (!existsSync(join(root, MANIFEST)) || projects.some((item) => resolve(item.project.root) === resolve(root))) continue;
+    const project = loadProject(root);
+    if (project.manifest.project === linked) projects.push({ project, current: false });
+  }
+  return projects.flatMap(({ project, current }) => project.manifest.connect.flatMap((target) => target.ui.map((ui) => ({ project, target, ui, current }))));
 }
 
 /** The current project's target of that name, else the one linked project that declares it. */

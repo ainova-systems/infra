@@ -5,41 +5,97 @@ import { dirname, join } from 'node:path';
 import { InfraError, isWindows } from './util.ts';
 
 /**
- * The operator's `dev` shortcut: `dev <target> [verb]` is `infra connect <target> [verb]`. On Windows it is a marked
- * block in the profiles of Windows PowerShell and PowerShell 7; a re-run rewrites the block, an unmanaged `dev` is
- * never replaced. Blocks of the per-repository installers this replaces are removed.
+ * The operator's shortcuts, as marked blocks in the profiles of Windows PowerShell and PowerShell 7: `dev` is
+ * `infra connect`, `ui` is `infra ui`, and a project command a connect target names is `infra connect <target> ui`.
+ * A re-run rewrites the blocks in place and removes the project's blocks of commands it no longer names; an
+ * unmanaged definition of any of these names is never replaced. Blocks of the per-repository installers this
+ * replaces are removed.
  */
 const START = '# BEGIN infra dev';
 const END = '# END infra dev';
 const BLOCK = `${START}\r\nfunction global:dev { infra connect @args }\r\n${END}\r\n`;
+const UI_START = '# BEGIN infra ui';
+const UI_END = '# END infra ui';
+const UI_BLOCK = `${UI_START}\r\nfunction global:ui { infra ui @args }\r\n${UI_END}\r\n`;
+/** Markers of a project command block: `# BEGIN infra command <project>/<command>`. */
+const COMMAND = /^# BEGIN infra command ([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)\r?$/gm;
 /** Managed blocks of the per-repository dev commands the CLI replaced; each ran a script that no longer exists. */
 const RETIRED = [
   ['# BEGIN tomis-agents dev', '# END tomis-agents dev'],
   ['# BEGIN tradintek-tomis dev', '# END tradintek-tomis dev'],
 ] as const;
 
+/** A project command: its name, defined as `infra connect <target> ui`. */
+export interface Shortcut {
+  name: string;
+  target: string;
+}
+
+function escape(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function blockPattern(start: string, end: string): RegExp {
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`^${escape(start)}\\r?\\n[\\s\\S]*?^${escape(end)}\\r?\\n?`, 'gm');
 }
 
-/** The profile text with the shortcut current; throws on a malformed block or an unmanaged dev. */
-export function withShortcut(content: string, where: string): string {
+function hasLine(text: string, line: string): boolean {
+  return new RegExp(`^${escape(line)}\\r?$`, 'm').test(text);
+}
+
+function commandMarkers(project: string, name: string): [string, string] {
+  return [`# BEGIN infra command ${project}/${name}`, `# END infra command ${project}/${name}`];
+}
+
+function commandBlock(project: string, command: Shortcut): string {
+  const [start, end] = commandMarkers(project, command.name);
+  return `${start}\r\nfunction global:${command.name} { infra connect ${command.target} ui @args }\r\n${end}\r\n`;
+}
+
+/** Whether the text defines a function or an alias of that name. */
+function defines(text: string, name: string): boolean {
+  const word = escape(name);
+  return new RegExp(`(function\\s+(global:)?${word}(?![\\w-])|(?:Set-Alias|New-Alias)\\s+(?:-Name\\s+)?${word}(?![\\w-]))`, 'im').test(text);
+}
+
+/** Replaces the block in place, or appends it after the profile's text. */
+function upsert(text: string, start: string, end: string, block: string): string {
+  if (blockPattern(start, end).test(text)) return text.replace(blockPattern(start, end), () => block);
+  const body = text.replace(/\s+$/, '');
+  return body === '' ? block : `${body}\r\n${block}`;
+}
+
+/** The profile text with every shortcut current; throws on a malformed block or an unmanaged definition. */
+export function withShortcuts(content: string, where: string, project: string, commands: Shortcut[]): string {
   let text = content;
-  for (const [start, end] of [...RETIRED, [START, END] as const]) {
+  const installed = [...text.matchAll(COMMAND)].map((match) => ({ project: match[1]!, name: match[2]! }));
+  const markers: (readonly [string, string])[] = [...RETIRED, [START, END], [UI_START, UI_END], ...installed.map((item) => commandMarkers(item.project, item.name))];
+  for (const [start, end] of markers) {
     const found = text.match(blockPattern(start, end)) ?? [];
-    if ((text.includes(start) || text.includes(end)) && found.length !== 1) throw new InfraError(`malformed managed block '${start}' in ${where}`);
+    if ((hasLine(text, start) || hasLine(text, end)) && found.length !== 1) throw new InfraError(`malformed managed block '${start}' in ${where}`);
   }
   for (const [start, end] of RETIRED) text = text.replace(blockPattern(start, end), '');
   // An unmarked earlier install that only ran a repository's dev.ps1.
   text = text.replace(/^function\s+global:dev\s*\{\s*&\s*'[^'\r\n]*[\\/]dev\.ps1'\s+@args\s*\}[ \t]*\r?\n?/gm, '');
-  const unmanaged = text.replace(blockPattern(START, END), '');
-  if (/(function\s+(global:)?dev(?![\w-])|(?:Set-Alias|New-Alias)\s+(?:-Name\s+)?dev(?![\w-]))/im.test(unmanaged)) {
-    throw new InfraError(`an unmanaged dev command exists in ${where}; refusing to replace it`);
+
+  for (const command of commands) {
+    const owner = installed.find((item) => item.name === command.name && item.project !== project);
+    if (owner) throw new InfraError(`${command.name} is the command of project ${owner.project} in ${where}; refusing to replace it`);
   }
-  if (blockPattern(START, END).test(text)) return text.replace(blockPattern(START, END), () => BLOCK);
-  const body = text.replace(/\s+$/, '');
-  return body === '' ? BLOCK : `${body}\r\n${BLOCK}`;
+  let unmanaged = text;
+  for (const [start, end] of markers) unmanaged = unmanaged.replace(blockPattern(start, end), '');
+  for (const name of ['dev', 'ui', ...commands.map((command) => command.name)]) {
+    if (defines(unmanaged, name)) throw new InfraError(`an unmanaged ${name} command exists in ${where}; refusing to replace it`);
+  }
+
+  // This project's commands it no longer names; another project's blocks stay.
+  for (const item of installed) {
+    if (item.project === project && !commands.some((command) => command.name === item.name)) text = text.replace(blockPattern(...commandMarkers(project, item.name)), '');
+  }
+  text = upsert(text, START, END, BLOCK);
+  text = upsert(text, UI_START, UI_END, UI_BLOCK);
+  for (const command of commands) text = upsert(text, ...commandMarkers(project, command.name), commandBlock(project, command));
+  return text;
 }
 
 /** The two PowerShell profile files: INFRA_PROFILE_DIR for tests, else the user's Documents folder. */
@@ -56,14 +112,17 @@ export function profilePaths(): string[] {
   return ['WindowsPowerShell', 'PowerShell'].map((edition) => join(documents!, edition, 'profile.ps1'));
 }
 
-/** Installs or refreshes the shortcut; returns the profiles it changed. */
-export function installShortcut(): string[] {
+/** Installs or refreshes the shortcuts of a project; returns the profiles it changed. */
+export function installShortcuts(project: string, commands: Shortcut[]): string[] {
   if (!isWindows && !process.env.INFRA_PROFILE_DIR) return [];
   const changed: string[] = [];
-  for (const path of profilePaths()) {
+  const paths = profilePaths();
+  const updates = paths.map((path) => {
     if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new InfraError(`${path} is a symbolic link; refused`);
     const content = existsSync(path) ? readFileSync(path, 'utf8') : '';
-    const updated = withShortcut(content, path);
+    return { path, content, updated: withShortcuts(content, path, project, commands) };
+  });
+  for (const { path, content, updated } of updates) {
     if (updated !== content) {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, updated);

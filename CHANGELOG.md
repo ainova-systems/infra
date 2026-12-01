@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Named UIs: a connect target's `ui` names its host's loopback UIs; `infra connect <target> ui [<ui>]` and `infra ui [<ui>] [--target <t>]` list them or open one in the browser through the `web` tunnel, and `infra setup` installs a `ui` shortcut and the PowerShell command a target names with `command`.
+
 ### Changed
 
 - Contributing: AI agents load this repository's conventions from `AGENTS.md`, and a release lands through a `release/X.Y.Z` pull request.

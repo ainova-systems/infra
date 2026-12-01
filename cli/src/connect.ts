@@ -1,21 +1,21 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { connection, IDENTITY_FILE, loadEnv } from './env.ts';
-import { findHost, type ConnectTarget, type Project } from './manifest.ts';
+import { findHost, MANIFEST, type ConnectTarget, type Project, type Ui } from './manifest.ts';
 import { InfraError, isRecord, isWindows, note, readYaml, toWindowsPath, warn } from './util.ts';
 
 /**
  * Remote scripts of the dev-workstation actions, run by bash as the account in ~/work. Through sudo -i the
  * account's login shell re-reads the command first, so a script uses ~ and $(...) only, never $name.
  */
-export const ACTIONS = ['connect', 'shell', 'files', 'git', 'agents', 'repos', 'updates', 'check', 'web', 'code'] as const;
+export const ACTIONS = ['connect', 'shell', 'files', 'git', 'agents', 'repos', 'updates', 'check', 'web', 'ui', 'code'] as const;
 export type Action = (typeof ACTIONS)[number];
 const INTERACTIVE: Action[] = ['connect', 'shell', 'files', 'git'];
 
-export function remoteScript(action: Exclude<Action, 'web' | 'code'>, account: string): string {
+export function remoteScript(action: Exclude<Action, 'web' | 'ui' | 'code'>, account: string): string {
   switch (action) {
     case 'connect':
       return 'cd ~/work && exec herdr';
@@ -85,9 +85,23 @@ function sshBase(reach: Reach, user: string): string[] {
   return [...SSH_OPTIONS, '-o', 'ConnectTimeout=15', '-p', String(reach.port), ...(reach.identity ? ['-o', `IdentityFile=${reach.identity}`] : []), `${user}@${reach.address}`];
 }
 
+/** Opens a URL in the operator's default browser, never through a shell. */
+function openBrowser(url: string): void {
+  const command = isWindows ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(command, [url], { stdio: 'ignore', detached: true });
+  child.on('error', () => warn(`cannot start a browser; open ${url}`));
+  child.unref();
+}
+
+/** The processes connect starts; tests replace them to see a tunnel without ssh or a browser. */
+export const processes = {
+  ssh: (args: string[]): ChildProcess => spawn('ssh', args, { stdio: 'inherit' }),
+  browser: openBrowser,
+};
+
 function runSsh(args: string[]): Promise<number> {
   return new Promise((done, failed) => {
-    const child = spawn('ssh', args, { stdio: 'inherit' });
+    const child = processes.ssh(args);
     child.on('error', (error) => failed(new InfraError(`cannot start ssh: ${error.message}`)));
     child.on('close', (code) => done(code ?? 1));
   });
@@ -133,18 +147,34 @@ export async function adminSsh(project: Project, hostId: string, command: string
 export interface ConnectOptions {
   port?: number;
   localPort?: number;
+  /** The UI the ui action opens; without it the action lists the target's UIs. */
+  ui?: string;
+}
+
+/** The account connect logs in as, from the address and the admin the operator env file names. */
+function connectUser(project: Project, target: ConnectTarget): { reach: Reach; user: string } {
+  const reach = resolveReach(project, target.host);
+  if (target.account === reach.admin) throw new InfraError('the admin account is not a connect target');
+  return { reach, user: target.direct ? target.account : reach.admin };
+}
+
+/** ssh arguments of an HTTP tunnel from the operator's 127.0.0.1 to a loopback port of the host. */
+function tunnelArgs(reach: Reach, user: string, local: number, remote: number): string[] {
+  return ['-N', '-T', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${local}:127.0.0.1:${remote}`, ...sshBase(reach, user)];
 }
 
 export async function connect(project: Project, target: ConnectTarget, action: Action, options: ConnectOptions): Promise<number> {
-  const reach = resolveReach(project, target.host);
-  if (target.account === reach.admin) throw new InfraError('the admin account is not a connect target');
-  const user = target.direct ? target.account : reach.admin;
+  if (action === 'ui') {
+    if (options.port !== undefined || options.localPort !== undefined) throw new InfraError('port arguments belong to the web action');
+    return options.ui === undefined ? listUis(target) : openUi(project, target, findUi(target, options.ui));
+  }
+  const { reach, user } = connectUser(project, target);
 
   if (action === 'web') {
     if (!options.port) throw new InfraError(`name the application port: infra connect ${target.name} web <port>`);
     const local = options.localPort ?? options.port;
     note(`HTTP tunnel 127.0.0.1:${local} -> ${target.host} loopback port ${options.port}; Ctrl+C closes it`);
-    return ssh(reach, ['-N', '-T', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${local}:127.0.0.1:${options.port}`, ...sshBase(reach, user)]);
+    return ssh(reach, tunnelArgs(reach, user, local, options.port));
   }
   if (options.port !== undefined || options.localPort !== undefined) throw new InfraError('port arguments belong to the web action');
 
@@ -152,6 +182,81 @@ export async function connect(project: Project, target: ConnectTarget, action: A
 
   const tty = INTERACTIVE.includes(action) ? '-tt' : '-T';
   return ssh(reach, [tty, ...sshBase(reach, user), remoteCommand(target, remoteScript(action, target.account))]);
+}
+
+/** The local URL of a UI: its port, forwarded to the same port on 127.0.0.1. */
+export function uiUrl(ui: Ui): string {
+  return `http://127.0.0.1:${ui.port}/`;
+}
+
+function listUis(target: ConnectTarget): number {
+  if (target.ui.length === 0) throw new InfraError(`connect.${target.name} declares no ui in ${MANIFEST}`);
+  const width = Math.max(...target.ui.map((ui) => ui.name.length)) + 2;
+  process.stdout.write(target.ui.map((ui) => ui.name.padEnd(width) + uiUrl(ui)).join('\n') + '\n');
+  return 0;
+}
+
+function findUi(target: ConnectTarget, name: string): Ui {
+  const ui = target.ui.find((item) => item.name === name);
+  if (!ui) throw new InfraError(`no UI '${name}' on ${target.name} (UIs: ${target.ui.map((item) => item.name).join(', ') || 'none'})`);
+  return ui;
+}
+
+/** Whether something accepts TCP connections on 127.0.0.1:port. */
+function listening(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = createConnection({ host: '127.0.0.1', port });
+    const finish = (result: boolean) => {
+      socket.destroy();
+      done(result);
+    };
+    socket.setTimeout(1000, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+function openBrowserAt(ui: Ui): void {
+  process.stdout.write(`${uiUrl(ui)}\n`);
+  processes.browser(uiUrl(ui));
+}
+
+/**
+ * Opens a UI in the browser. A local port that already listens is taken as the UI's open tunnel: only the browser
+ * opens, and the operator env is not read. Otherwise the tunnel of the web action starts, the browser opens once
+ * the local port listens, and the tunnel stays until Ctrl+C.
+ */
+export async function openUi(project: Project, target: ConnectTarget, ui: Ui): Promise<number> {
+  if (await listening(ui.port)) {
+    note(`${ui.name}: 127.0.0.1:${ui.port} already listens; opening it without a new tunnel`);
+    openBrowserAt(ui);
+    return 0;
+  }
+  const { reach, user } = connectUser(project, target);
+  note(`${ui.name}: HTTP tunnel 127.0.0.1:${ui.port} -> ${target.host} loopback port ${ui.port}; Ctrl+C closes it`);
+  const child = processes.ssh(tunnelArgs(reach, user, ui.port, ui.port));
+  let running = true;
+  const closed = new Promise<number>((done, failed) => {
+    child.on('error', (error) => {
+      running = false;
+      failed(new InfraError(`cannot start ssh: ${error.message}`));
+    });
+    child.on('close', (code) => {
+      running = false;
+      done(code ?? 1);
+    });
+  });
+  closed.catch(() => undefined);
+  while (running) {
+    if (await listening(ui.port)) {
+      if (running) openBrowserAt(ui);
+      break;
+    }
+    await new Promise((done) => setTimeout(done, 250));
+  }
+  const code = await closed;
+  if (code === 255) await diagnose(reach.address, reach.port);
+  return code;
 }
 
 function refuseLink(path: string): void {

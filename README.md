@@ -32,7 +32,7 @@ infra check web-01                               # read-only: host health and ev
 infra plan web-01 --first-apply                  # the first apply as a dry run with diffs; writes nothing
 infra apply web-01 --first-apply                 # a planned host's first apply, then plain plan and apply
 infra validate                                   # conformance of the project, the same command in CI
-infra connect <target> [shell|files|git|web <port>|code]
+infra connect <target> [shell|files|git|web <port>|ui [<ui>]|code]
 ```
 
 The CLI owns what is the same everywhere: inventory, `ansible.cfg`, the apply and check playbooks, the toolchain
