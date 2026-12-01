@@ -26,7 +26,10 @@ echo "operator-runtime-update: installing $package@$candidate (installed: ${inst
 npm install --global --prefix "$HOME/.local" --no-fund --no-audit "$package@$candidate"
 operator --version
 
+# Every instance is tried; one that fails to restart fails the run and stays failed, so the check reports it.
+failed=0
 for unit in "$@"; do
   # try-restart: a stopped instance stays stopped.
-  systemctl --user try-restart "$unit"
+  systemctl --user try-restart "$unit" || { echo "operator-runtime-update: restarting $unit failed" >&2; failed=1; }
 done
+exit "$failed"

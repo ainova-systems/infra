@@ -14,9 +14,22 @@
     get_checksum: false
   register: operator_runtime__linger
 
+# The account's files are read as the account, so a link in its home never makes root read the file it names,
+# and bounded, so a FIFO or a large file cannot stall the check.
 - name: Read the environment files of {{ operator_runtime__account }}
   ansible.builtin.command:
-    argv: [cat, --, "{{ operator_runtime__home }}/.config/operator/{{ item.project }}.env"]
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ operator_runtime__home }}/.config/operator/{{ item.project }}.env"
   loop: "{{ operator_runtime__instances_here }}"
   loop_control:
     label: "{{ item.project }}"
@@ -27,7 +40,18 @@
 
 - name: Read the units of {{ operator_runtime__account }}
   ansible.builtin.command:
-    argv: [cat, --, "{{ operator_runtime__home }}/.config/systemd/user/{{ item }}"]
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ operator_runtime__home }}/.config/systemd/user/{{ item }}"
   loop: >-
     {{ ['operator@.service']
        + ([operator_runtime__update_unit ~ '.service', operator_runtime__update_unit ~ '.timer']

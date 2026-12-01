@@ -32,7 +32,7 @@ detached. `operator pause --wait` first lets them end, for a restart of the host
 | `operator_runtime_update_mode` | Who keeps the CLI current |
 |---|---|
 | `manual` (default) | The account, as above. The role only requires the CLI on the service `PATH` and, when it is missing, fails naming the install command before it changes the account |
-| `channel` | A user timer every `operator_runtime_update_interval_hours` installs the release of the npm dist-tag `operator_runtime_update_channel` when it is newer than the installed CLI, then restarts the account's instances (`try-restart`, so a stopped one stays stopped). An equal or newer local build stays: nothing is downgraded. Switching back to `manual` stops the timer and removes its units |
+| `channel` | A user timer every `operator_runtime_update_interval_hours` installs the release of the npm dist-tag `operator_runtime_update_channel` when it is newer than the installed CLI, then restarts the account's instances (`try-restart`, so a stopped one stays stopped; every instance is tried, and one that fails to restart fails the run and stays failed for the check). An equal or newer local build stays: nothing is downgraded. Switching back to `manual` stops the timer and removes its units |
 
 ## Variables
 
@@ -52,7 +52,7 @@ detached. `operator pause --wait` first lets them end, for a restart of the host
 | Control | How |
 |---|---|
 | Unprivileged accounts | Run fails if an account is root, missing or can run `sudo` |
-| No foreign paths | `~/.config`, `~/.config/operator` and `~/.config/systemd/user` must be plain directories; writes into a home run as the account |
+| No foreign paths | `~/.config`, `~/.config/operator` and `~/.config/systemd/user` must be plain directories; writes into a home, and the check's reads of it, run as the account |
 | Secrets | None in the role: the environment file names a secrets file by path, and the runtime reads it |
 | Live runs survive | Apply never restarts a daemon; a changed unit or environment takes effect at the next restart |
 | No downgrade | The updater compares versions and installs only a newer release |

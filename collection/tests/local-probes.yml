@@ -814,6 +814,24 @@
           - local_probes_cli_at | int < local_probes_first_change_at | int
         fail_msg: "CLI requirement at task {{ local_probes_cli_at }}, first change at task {{ local_probes_first_change_at }}"
 
+    # A link in the account's home must never make the root-run check read the file it names.
+    - name: Assert the account check reads the account's files as the account
+      vars:
+        local_probes_check_tasks: "{{ lookup('ansible.builtin.file', '../roles/operator_runtime/tasks/check-account.yml') | from_yaml }}"
+        local_probes_root_reads: >-
+          {%- set out = [] -%}
+          {%- for task in local_probes_check_tasks -%}
+          {%-   set argv = task.get('ansible.builtin.command', {}).get('argv', []) -%}
+          {%-   if 'operator_runtime__home' in (argv | join(' ')) and (argv | first) != 'runuser' -%}
+          {%-     set _ = out.append(loop.index0 | string) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out | join(',') }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_root_reads | default('', true) | length == 0
+        fail_msg: "tasks read a path in the home as root: {{ local_probes_root_reads }}"
+
     - name: Create a scratch directory for the updater
       ansible.builtin.tempfile:
         state: directory
@@ -829,7 +847,7 @@
         - name: operator-runtime-update
           content: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator-runtime-update.sh.j2') }}"
         # operator prints $STUB_INSTALLED, or the candidate once npm installed it; npm answers $STUB_CANDIDATE and
-        # logs installs; systemctl logs restarts.
+        # logs installs; systemctl logs restarts and fails the one of $STUB_FAIL_UNIT.
         - name: operator
           content: |
             #!/bin/sh
@@ -840,7 +858,11 @@
           content: |
             #!/bin/sh
             if [ "$1" = view ]; then echo "$STUB_CANDIDATE"; else echo "npm $*" >> "$STUB_LOG"; touch "$HOME/installed"; fi
-        - {name: systemctl, content: "#!/bin/sh\necho \"systemctl $*\" >> \"$STUB_LOG\"\n"}
+        - name: systemctl
+          content: |
+            #!/bin/sh
+            echo "systemctl $*" >> "$STUB_LOG"
+            [ "$3" != "${STUB_FAIL_UNIT:-}" ]
       loop_control:
         label: "{{ item.name }}"
 
@@ -877,6 +899,28 @@
       loop: "{{ local_probes_updater_runs.results }}"
       loop_control:
         label: "installed {{ item.item.installed | default('none', true) }}"
+
+    - name: Run the updater with a first restart that fails
+      ansible.builtin.shell:
+        cmd: >-
+          rm -f "$STUB_LOG" "$HOME/installed"; STUB_INSTALLED=0.11.10 ./operator-runtime-update @ainova-systems/operator latest
+          operator@app.service operator@demo.service >/dev/null 2>&1; echo "rc=$?"; cat "$STUB_LOG"
+        chdir: "{{ local_probes_updater_dir.path }}"
+      environment:
+        PATH: "{{ local_probes_updater_dir.path }}:/usr/bin:/bin"
+        STUB_CANDIDATE: 0.11.11
+        STUB_FAIL_UNIT: operator@app.service
+        STUB_LOG: "{{ local_probes_updater_dir.path }}/calls.log"
+        HOME: "{{ local_probes_updater_dir.path }}"
+      register: local_probes_updater_failing
+      changed_when: false
+
+    - name: Assert the updater tries every instance and fails the run
+      ansible.builtin.assert:
+        that:
+          - "'rc=1' in local_probes_updater_failing.stdout_lines"
+          - "'systemctl --user try-restart operator@demo.service' in local_probes_updater_failing.stdout_lines"
+        fail_msg: "{{ local_probes_updater_failing.stdout_lines }}"
 
     - name: Remove the updater scratch directory
       ansible.builtin.file:
