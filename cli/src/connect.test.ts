@@ -3,9 +3,9 @@ import { spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { test } from 'node:test';
-import { connect, posixQuote, processes, remoteCommand, remoteScript, resolveReach, sshConfigBlock } from './connect.ts';
+import { browserRefusal, connect, posixQuote, processes, remoteCommand, remoteScript, resolveReach, sshConfigBlock } from './connect.ts';
 import { loadProject } from './manifest.ts';
-import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
+import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
 
 const direct = { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true, ui: [] };
 const viaAdmin = { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false, ui: [] };
@@ -84,19 +84,29 @@ function uiProject(port: number, statusPort = 1) {
   });
 }
 
-async function withProcesses<T>(run: (seen: { ssh: string[][]; browser: string[]; out: string }) => Promise<T>): Promise<T> {
-  const seen = { ssh: [] as string[][], browser: [] as string[], out: '' };
+/** Runs with ssh and the browser recorded instead of started, stdout and stderr captured, at a terminal unless `at` says not. */
+async function withProcesses<T>(
+  run: (seen: { ssh: string[][]; browser: string[]; out: string; err: string }) => Promise<T>,
+  at: { terminal: boolean; noBrowser?: string } = { terminal: true },
+): Promise<T> {
+  const seen = { ssh: [] as string[][], browser: [] as string[], out: '', err: '' };
   const original = { ...processes };
   const write = process.stdout.write.bind(process.stdout);
+  const writeErr = process.stderr.write.bind(process.stderr);
   processes.browser = (url) => void seen.browser.push(url);
   // The CLI writes text; the test runner's own frames to its parent pass through.
   process.stdout.write = ((chunk: unknown, ...rest: never[]) =>
     typeof chunk === 'string' ? ((seen.out += chunk), true) : write(chunk as Uint8Array, ...rest)) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: unknown, ...rest: never[]) => {
+    if (typeof chunk === 'string') seen.err += chunk;
+    return writeErr(chunk as Uint8Array, ...rest);
+  }) as typeof process.stderr.write;
   try {
-    return await run(seen);
+    return await withTerminal(at.terminal, at.noBrowser, () => run(seen));
   } finally {
     Object.assign(processes, original);
     process.stdout.write = write;
+    process.stderr.write = writeErr;
   }
 }
 
@@ -178,6 +188,74 @@ test('a UI opens the tunnel of the web action and the browser once the local por
       assert.equal(await connect(project, target, 'ui', { ui: 'app' }), 1);
       assert.deepEqual(seen.browser, []);
     });
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a browser may open only at a terminal with INFRA_NO_BROWSER unset or empty', () => {
+  assert.equal(browserRefusal({}, true), undefined);
+  assert.equal(browserRefusal({ INFRA_NO_BROWSER: '' }, true), undefined);
+  assert.equal(browserRefusal({}, false), 'the output is not a terminal');
+  assert.equal(browserRefusal({ INFRA_NO_BROWSER: '1' }, true), 'INFRA_NO_BROWSER is set');
+  assert.equal(browserRefusal({ INFRA_NO_BROWSER: '1' }, false), 'INFRA_NO_BROWSER is set');
+});
+
+for (const { when, at, reason } of [
+  { when: 'without a terminal', at: { terminal: false }, reason: 'the output is not a terminal' },
+  { when: 'with INFRA_NO_BROWSER=1 at a terminal', at: { terminal: true, noBrowser: '1' }, reason: 'INFRA_NO_BROWSER is set' },
+]) {
+  test(`${when} a UI prints its URL, states why, and never starts the browser`, async () => {
+    const port = await freePort();
+    const server = await listen(port);
+    const fixture = uiProject(5380, port);
+    try {
+      const project = loadProject(fixture.root);
+      await withProcesses(async (seen) => {
+        processes.ssh = () => assert.fail('no tunnel when the port listens');
+        assert.equal(await connect(project, project.manifest.connect.find((item) => item.name === 'demo3')!, 'ui', { ui: 'status' }), 0);
+        assert.deepEqual(seen.browser, []);
+        assert.equal(seen.out, `http://127.0.0.1:${port}/\n`);
+        assert.ok(seen.err.includes(`infra: no browser opened because ${reason}\n`), seen.err);
+      }, at);
+    } finally {
+      server.close();
+      fixture.cleanup();
+    }
+  });
+}
+
+test('without a terminal a UI tunnel still starts and stays until it closes; its URL is printed, not opened', async () => {
+  const port = await freePort();
+  const fixture = uiProject(port);
+  try {
+    const project = loadProject(fixture.root);
+    const target = project.manifest.connect.find((item) => item.name === 'demo2')!;
+    await withProcesses(
+      async (seen) => {
+        processes.ssh = (args) => {
+          seen.ssh.push(args);
+          const child = new EventEmitter() as ChildProcess;
+          // The tunnel listens a moment later and closes once the URL is printed.
+          setTimeout(async () => {
+            const forward = await listen(port);
+            const wait = setInterval(() => {
+              if (!seen.out) return;
+              clearInterval(wait);
+              forward.close();
+              child.emit('close', 0);
+            }, 50);
+          }, 100);
+          return child;
+        };
+        assert.equal(await connect(project, target, 'ui', { ui: 'app' }), 0);
+        assert.equal(seen.ssh.length, 1);
+        assert.deepEqual(seen.browser, []);
+        assert.equal(seen.out, `http://127.0.0.1:${port}/\n`);
+        assert.match(seen.err, /no browser opened because the output is not a terminal/);
+      },
+      { terminal: false },
+    );
   } finally {
     fixture.cleanup();
   }

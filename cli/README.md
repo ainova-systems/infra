@@ -112,7 +112,11 @@ Arguments after `--` go to `ansible-playbook`, except `--limit` and `--inventory
 opens the browser there, without reading the operator env file. Otherwise it starts the tunnel of `web` - ssh as the
 target's login, strict host keys, the address and the admin from the operator env file - opens the browser once the
 local port listens, and keeps the tunnel until Ctrl+C. Without a name it lists the target's UIs and their URLs.
-`infra ui` does the same by UI name across targets. After `infra setup`, with `command: ops` on the target `ops`:
+`infra ui` does the same by UI name across targets.
+
+Opening a UI prints its URL, and the browser opens only when a person runs the CLI from a terminal. When standard
+output is not a terminal (an agent, a script, a pipe), or `INFRA_NO_BROWSER` is set to any non-empty value, no browser
+starts and stderr says why; the tunnel behaves the same. After `infra setup`, with `command: ops` on the target `ops`:
 
 ```powershell
 ops                # lists gatus and app with http://127.0.0.1:<port>/
@@ -179,3 +183,4 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
 | `INFRA_CACHE` | the Linux-side cache, default `~/.cache/infra` |
 | `INFRA_WSL_DISTRO`, `INFRA_WSL_MOUNT_ROOT` | the WSL distribution, and its drive mount root (default `/mnt`) |
 | `INFRA_CONFIG_DIR` | where `infra link` records projects (default `%APPDATA%\infra` or `~/.config/infra`) |
+| `INFRA_NO_BROWSER` | any non-empty value: opening a UI prints its URL and starts no browser, even from a terminal |
