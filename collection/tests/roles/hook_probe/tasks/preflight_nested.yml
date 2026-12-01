@@ -1,0 +1,4 @@
+---
+- name: Record the nested preflight task
+  ansible.builtin.set_fact:
+    hook_probe_ran: "{{ hook_probe_ran | default([]) + ['preflight nested'] }}"

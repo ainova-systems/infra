@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { loadEnv } from './env.ts';
 import { bundle, checkPlaybook, inventory, sitePlaybook } from './generate.ts';
 import { findHost, loadProject } from './manifest.ts';
-import { fixtureProject } from './test-support.ts';
+import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
 
 const options = { linuxRoot: '/work/demo', linuxAnsibleDir: '/work/demo/ansible' };
 
@@ -49,7 +50,39 @@ test('site playbook: status and control-node guards, hooks around roles tagged b
       { role: 'local_gateway', tags: ['local_gateway'] },
     ]);
     assert.deepEqual(apply.pre_tasks.map((task: Record<string, unknown>) => task.tags), [['always'], ['local_gateway', 'container_engine']]);
-    assert.deepEqual(apply.post_tasks[0]['ansible.builtin.include_role'], { name: 'local_gateway', tasks_from: 'postflight' });
+    assert.deepEqual(apply.post_tasks[0]['ansible.builtin.include_role'], { name: 'local_gateway', tasks_from: 'postflight', apply: { tags: ['always'] } });
+    // Tags on a dynamic include select only the include: every hook passes its tags to the tasks it includes too.
+    for (const task of [...apply.pre_tasks, ...apply.post_tasks]) {
+      assert.deepEqual(task['ansible.builtin.include_role'].apply, { tags: task.tags }, task.name);
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('site playbook: the hooks collection/tests/hook-probes.yml runs under tag filters are the ones generated', () => {
+  // The probe runs this play's hooks with real ansible-playbook (collection/scripts/validate.sh); it holds only what
+  // the generator emits, so a change to the generated hooks fails here until the probe runs the new shape.
+  const probe = parse(readFileSync(new URL('../../collection/tests/hook-probes.yml', import.meta.url), 'utf8'))[0];
+  const host = [
+    '  demo-probe-01:',
+    '    class: dev',
+    '    status: active',
+    '    roles: [hook_probe]',
+    '    before:',
+    '      - { role: hook_probe, tasks_from: preflight }',
+    '      - { role: hook_probe, tasks_from: tagged, tags: [a] }',
+    '    after:',
+    '      - { role: hook_probe, tasks_from: postflight }',
+  ].join('\n');
+  const fixture = fixtureProject({
+    'infra.yaml': MANIFEST_TEXT.replace('hosts:\n', `hosts:\n${host}\n`),
+    'ansible/roles/hook_probe/tasks/main.yml': '---\n',
+  });
+  try {
+    const project = loadProject(fixture.root);
+    const apply = parse(sitePlaybook(project, findHost(project, 'demo-probe-01'))).at(-1);
+    for (const key of ['pre_tasks', 'roles', 'post_tasks']) assert.deepEqual(apply[key], probe[key], key);
   } finally {
     fixture.cleanup();
   }
