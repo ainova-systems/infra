@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { fullApply, main, parseArgs, runs, UPGRADE_ARGS } from './cli.ts';
+import { fullApply, main, parseArgs, runs, TAILS, UPGRADE_ARGS } from './cli.ts';
 import { readRegistry } from './registry.ts';
 import type { RunRequest } from './runner.ts';
 import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
@@ -41,6 +41,57 @@ test('arguments: repeated flags, inline values, booleans and passthrough', () =>
   assert.deepEqual(parsed.flags.get('yes'), ['true']);
   assert.deepEqual(parsed.passthrough, ['-v', '--diff']);
   assert.throws(() => parseArgs(['--role']), /--role needs a value/);
+});
+
+// PowerShell drops a bare -- before npm's infra.ps1 shim starts node: these are the argv the CLI then receives.
+test('arguments without --: ssh takes every word after the host as the remote command', () => {
+  const ssh = TAILS.get('ssh');
+  for (const [argv, command] of [
+    [['web-01', 'uname', '-a'], ['uname', '-a']],
+    [['web-01', '--', 'uname', '-a'], ['uname', '-a']],
+    [['web-01', 'ls', '--', 'x'], ['ls', '--', 'x']],
+    [['web-01', 'docker', '--help'], ['docker', '--help']],
+    [['web-01', '--version'], ['--version']],
+    [['web-01'], []],
+  ]) {
+    const parsed = parseArgs(argv!, ssh);
+    assert.deepEqual(parsed.positional, ['web-01'], argv!.join(' '));
+    assert.deepEqual(parsed.passthrough, command, argv!.join(' '));
+    assert.equal(parsed.flags.size, 0, argv!.join(' '));
+  }
+});
+
+test('arguments without --: plan, apply, check and run pass from the first argument they do not take', () => {
+  const plan = parseArgs(['web-01', '--role', 'a', '--first-apply', '--list-tasks', '--role', 'b'], TAILS.get('plan'));
+  assert.deepEqual(plan.positional, ['web-01']);
+  assert.deepEqual(plan.flags.get('role'), ['a']);
+  assert.deepEqual(plan.passthrough, ['--list-tasks', '--role', 'b']);
+  const apply = parseArgs(['web-01', '--yes', '-vC', '-e', 'x=1'], TAILS.get('apply'));
+  assert.deepEqual([apply.flags.get('yes'), apply.passthrough], [['true'], ['-vC', '-e', 'x=1']]);
+  assert.deepEqual(parseArgs(['web-01', '--yes'], TAILS.get('plan')).passthrough, ['--yes']);
+  assert.deepEqual(parseArgs(['web-01', '--diff'], TAILS.get('check')).passthrough, ['--diff']);
+  const run = parseArgs(['maintenance.yml', 'web-01', '--check'], TAILS.get('run'));
+  assert.deepEqual([run.positional, run.passthrough], [['maintenance.yml', 'web-01'], ['--check']]);
+  // Help stays the CLI's own; an explicit -- still separates as before.
+  assert.deepEqual(parseArgs(['web-01', '-h'], TAILS.get('plan')).flags.get('help'), ['true']);
+  assert.deepEqual(parseArgs(['web-01', '--role=a', '--', '--help'], TAILS.get('plan')).passthrough, ['--help']);
+});
+
+test('ssh, plan and apply without -- reach the run instead of the usage', async () => {
+  const fixture = fixtureProject();
+  try {
+    for (const argv of [['ssh', 'demo-staging-01', 'uname', '-a'], ['plan', 'demo-staging-01', '--list-tasks'], ['apply', 'demo-staging-01', '--list-tasks']]) {
+      await assert.rejects(inProject(fixture.root, () => main(argv)), /demo-staging-01 has no address/, argv.join(' '));
+    }
+  } finally {
+    fixture.cleanup();
+  }
+  const plan = await firstRun(['plan', 'demo-staging-01', '--first-apply', '--list-tasks']);
+  assert.deepEqual(plan.requests[0]!.args!.slice(-3), ['--check', '--diff', '--list-tasks']);
+  const apply = await firstRun(['apply', 'demo-staging-01', '--first-apply', '--yes', '-v', '--check']);
+  assert.deepEqual(apply.requests[0]!.args!.slice(-2), ['-v', '--check']);
+  assert.equal(apply.after, apply.before);
+  await assert.rejects(firstRun(['check', 'demo-dev-01', '-l', 'all']), /the CLI sets the inventory and the limit/);
 });
 
 test('validate passes a conforming project and fails a broken one', async () => {

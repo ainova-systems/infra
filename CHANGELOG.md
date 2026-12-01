@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Contributing: AI agents load this repository's conventions from `AGENTS.md`, and a release lands through a `release/X.Y.Z` pull request.
 
+### Fixed
+
+- `infra ssh <host> -- <command>` and `infra check|plan|apply|run ... -- <arguments>` work from Windows PowerShell and PowerShell 7, whose npm shim drops the `--`, instead of printing the usage.
+
 ## [0.5.3] - 2026-11-16
 
 ### Added

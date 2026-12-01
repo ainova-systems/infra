@@ -46,7 +46,8 @@ Operator
   infra link | infra unlink [<project>]   make this project's targets reachable from any directory
   infra setup                         link this project and install the dev shortcut (dev <target> = infra connect)
 
-Arguments after -- go to ansible-playbook (never --limit or --inventory).
+Arguments after -- go to ansible-playbook (never --limit or --inventory). PowerShell drops a bare --, so without
+it they begin at the first argument the command does not take itself; for ssh, every word after the host.
 Environment: INFRA_SOURCE_DIR runs a local checkout of the source instead of the lock (development).`;
 
 interface Parsed {
@@ -57,7 +58,34 @@ interface Parsed {
 
 const BOOLEAN = new Set(['yes', 'first-apply', 'ansible', 'help', 'version']);
 
-export function parseArgs(argv: string[]): Parsed {
+/** A command whose last arguments belong to another program: ansible-playbook, or the remote shell of ssh. */
+interface Tail {
+  /** Its own positionals: the host, or the playbook and the host. */
+  positionals: number;
+  /** Its own options; --help and -h belong to every command. */
+  options: readonly string[];
+}
+
+/**
+ * Windows PowerShell and PowerShell 7 drop a bare -- before npm's infra.ps1 shim starts node. Without --, the first
+ * argument such a command does not take itself - an option it does not know, or a word after its positionals -
+ * begins the other program's arguments, so the documented forms read the same from every shell.
+ */
+export const TAILS: ReadonlyMap<string, Tail> = new Map([
+  ['ssh', { positionals: 1, options: [] }],
+  ['check', { positionals: 1, options: ['role'] }],
+  ['plan', { positionals: 1, options: ['role', 'first-apply'] }],
+  ['apply', { positionals: 1, options: ['role', 'yes', 'first-apply'] }],
+  ['run', { positionals: 2, options: [] }],
+]);
+
+function beginsTail(arg: string, positionals: number, tail: Tail): boolean {
+  if (arg === '-h' || arg === '--help') return false;
+  if (arg.startsWith('--')) return !tail.options.includes(arg.slice(2).split('=')[0]!);
+  return arg.startsWith('-') || positionals >= tail.positionals;
+}
+
+export function parseArgs(argv: string[], tail?: Tail): Parsed {
   const positional: string[] = [];
   const flags = new Map<string, string[]>();
   let passthrough: string[] = [];
@@ -65,6 +93,10 @@ export function parseArgs(argv: string[]): Parsed {
     const arg = argv[index]!;
     if (arg === '--') {
       passthrough = argv.slice(index + 1);
+      break;
+    }
+    if (tail && beginsTail(arg, positional.length, tail)) {
+      passthrough = argv.slice(index);
       break;
     }
     if (arg.startsWith('--')) {
@@ -188,7 +220,7 @@ export function fullApply(passthrough: string[]): boolean {
 }
 
 async function playbookRun(kind: 'check' | 'plan' | 'apply', parsed: Parsed): Promise<number> {
-  only(parsed, { check: ['role'], plan: ['role', 'first-apply'], apply: ['role', 'yes', 'first-apply'] }[kind]);
+  only(parsed, [...TAILS.get(kind)!.options]);
   const [hostId] = positionals(parsed, 1, 1, `infra ${kind} <host>`);
   refusePassthrough(parsed.passthrough);
   const project = loadProject();
@@ -455,7 +487,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(VERSION + '\n');
     return 0;
   }
-  const parsed = parseArgs(rest);
+  const parsed = parseArgs(rest, TAILS.get(command));
   if (flag(parsed, 'help')) {
     process.stdout.write(HELP + '\n');
     return 0;

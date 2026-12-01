@@ -95,6 +95,18 @@ the variables, never per operator.
 Arguments after `--` go to `ansible-playbook`, except `--limit` and `--inventory`, which the CLI owns. A role list
 (`--role`) becomes `--tags` for an apply and `role_checks_only` for a check.
 
+### PowerShell
+
+Windows PowerShell and PowerShell 7 drop a bare `--` before npm's `infra.ps1` shim starts the CLI. The documented
+forms still work unchanged: without `--`, `infra ssh <host>` takes every word after the host as the remote command,
+and `check`, `plan`, `apply` and `run` pass everything from the first argument they do not take themselves (an option
+that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
+
+| Form | When |
+|---|---|
+| `infra plan <host> '--' --help` | The quoted separator reaches the CLI. Needed only when the arguments after it begin with `-h` or `--help`, which the CLI otherwise reads as its own help. |
+| `infra plan <host> -- --tags 'host_base,container_engine'` | PowerShell reads an unquoted `a,b` as a list and passes `a b`; quote a comma list. |
+
 ## Run guards
 
 - One host per run, always with `--limit`; a retired host is refused.
