@@ -1,0 +1,35 @@
+#!/bin/bash
+# Managed by the operator_runtime role; local edits are overwritten.
+# Run as a coding account: installs the npm dist-tag's release of the Operator CLI into ~/.local when it is newer
+# than the installed CLI, then restarts the operator@ instances named as arguments. A newer or equal local build
+# stays; nothing is ever downgraded.
+# Usage: operator-runtime-update <package> <dist-tag> [operator@<project>.service ...]
+set -euo pipefail
+
+package="$1"
+channel="$2"
+shift 2
+
+installed="$(operator --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+candidate="$(npm view "$package@$channel" version)"
+if ! [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "operator-runtime-update: no release version on $package@$channel (got '$candidate')" >&2
+  exit 1
+fi
+
+if [ -n "$installed" ] && [ "$(printf '%s\n%s\n' "$installed" "$candidate" | sort -V | tail -n 1)" = "$installed" ]; then
+  echo "operator-runtime-update: $installed is installed; $channel is $candidate, nothing to do"
+  exit 0
+fi
+
+echo "operator-runtime-update: installing $package@$candidate (installed: ${installed:-none})"
+npm install --global --prefix "$HOME/.local" --no-fund --no-audit "$package@$candidate"
+operator --version
+
+# Every instance is tried; one that fails to restart fails the run and stays failed, so the check reports it.
+failed=0
+for unit in "$@"; do
+  # try-restart: a stopped instance stays stopped.
+  systemctl --user try-restart "$unit" || { echo "operator-runtime-update: restarting $unit failed" >&2; failed=1; }
+done
+exit "$failed"

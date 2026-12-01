@@ -1,0 +1,40 @@
+---
+# Apply. Idempotent and fail-closed: inputs are asserted before the first change. A running daemon is never
+# restarted: a changed unit or environment file takes effect at the account's next restart of the service.
+
+- name: Validate host and inputs
+  ansible.builtin.include_tasks: assert.yml
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    # acl lets Ansible write each account's files as that account.
+    name: [acl]
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install the CLI updater
+  when: operator_runtime_update_mode == 'channel'
+  block:
+    - name: Create the updater directory
+      ansible.builtin.file:
+        path: "{{ operator_runtime_update_command | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the updater
+      ansible.builtin.template:
+        src: operator-runtime-update.sh.j2
+        dest: "{{ operator_runtime_update_command }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+- name: Set up each account
+  ansible.builtin.include_tasks: account.yml
+  loop: "{{ operator_runtime__accounts }}"
+  loop_control:
+    loop_var: operator_runtime__account
