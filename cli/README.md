@@ -52,7 +52,7 @@ connect:
     host: shop-staging-01
     account: viewer
     ui: { gatus: 5380, app: 5080 }  # loopback UIs of the host: name -> port, the same port on the operator's 127.0.0.1
-    command: ops                    # the PowerShell command infra setup defines as infra connect ops ui
+    command: ops                    # the PowerShell command infra setup defines as infra connect ops ui --project shop
 ```
 
 A role name resolves to the project's `roles/<name>` when it exists, else to `ainova.infra.<name>`; a qualified name
@@ -95,10 +95,10 @@ the variables, never per operator.
 | `infra run <playbook> <host>` | one of the project's own playbooks, top level of its Ansible directory |
 | `infra trust <host> SHA256:<fp>` | records the host key only when it matches a fingerprint read out of band, for Ansible and the operator's ssh |
 | `infra ssh <host> [-- <command>]` | the admin account |
-| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code]` | the coding account of a dev host; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH (direct targets) |
+| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code] [--project <p>]` | the coding account of a dev host; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH (direct targets); the target is the current project's, else the one linked project's that declares it, and `--project` takes only that project's |
 | `infra ui [<ui>] [--target <t>]` | every UI of this project and the linked ones, with its target and URL, or opens one: the current project's first, and a name two targets declare needs `--target` |
 | `infra link`, `infra unlink [<project>]` | makes the project's targets work from any directory |
-| `infra setup` | links the project and keeps marked functions in both PowerShell profiles on Windows: `dev` (`dev <target>` is `infra connect <target>`), `ui` (`infra ui`) and each target's `command` (`infra connect <target> ui`); a re-run rewrites them and removes the project's commands `infra.yaml` no longer names; replaces the per-repository installers' blocks, never an unmanaged definition of these names |
+| `infra setup` | links the project and keeps marked functions in both PowerShell profiles on Windows: `dev` (`dev <target>` is `infra connect <target>`), `ui` (`infra ui`) and each target's `command` (`infra connect <target> ui --project <project>`, so it opens its own project's UIs from any directory); a re-run rewrites them and removes the project's commands `infra.yaml` no longer names; replaces the per-repository installers' blocks, never an unmanaged definition of these names |
 | `infra host add <id> --class <c> [--provider <p>] [--role <r>]...` | declares a planned host: manifest entry, `host_vars/<id>.yml`, its address name in the example |
 | `infra host retire <id>`, `infra host remove <id>` | keeps the record of a host that no longer runs; removes one never built or retired |
 | `infra render <host> --out <dir>` | writes the generated files for inspection |

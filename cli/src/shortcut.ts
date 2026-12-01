@@ -6,7 +6,8 @@ import { InfraError, isWindows } from './util.ts';
 
 /**
  * The operator's shortcuts, as marked blocks in the profiles of Windows PowerShell and PowerShell 7: `dev` is
- * `infra connect`, `ui` is `infra ui`, and a project command a connect target names is `infra connect <target> ui`.
+ * `infra connect`, `ui` is `infra ui`, and a project command a connect target names is
+ * `infra connect <target> ui --project <project>`, so it opens its own project's target from any directory.
  * A re-run rewrites the blocks in place and removes the project's blocks of commands it no longer names; an
  * unmanaged definition of any of these names is never replaced. Blocks of the per-repository installers this
  * replaces are removed.
@@ -25,7 +26,7 @@ const RETIRED = [
   ['# BEGIN tradintek-tomis dev', '# END tradintek-tomis dev'],
 ] as const;
 
-/** A project command: its name, defined as `infra connect <target> ui`. */
+/** A project command: its name, defined as `infra connect <target> ui --project <project>`. */
 export interface Shortcut {
   name: string;
   target: string;
@@ -49,13 +50,20 @@ function commandMarkers(project: string, name: string): [string, string] {
 
 function commandBlock(project: string, command: Shortcut): string {
   const [start, end] = commandMarkers(project, command.name);
-  return `${start}\r\nfunction global:${command.name} { infra connect ${command.target} ui @args }\r\n${end}\r\n`;
+  return `${start}\r\nfunction global:${command.name} { infra connect ${command.target} ui --project ${project} @args }\r\n${end}\r\n`;
 }
 
-/** Whether the text defines a function or an alias of that name. */
+/**
+ * Whether the text defines a function, a filter or an alias of that name: in any scope, the name quoted or not, and
+ * -Name anywhere among the alias parameters. An alias wins over a function of the same name, so missing one would
+ * leave the installed command shadowed.
+ */
 function defines(text: string, name: string): boolean {
   const word = escape(name);
-  return new RegExp(`(function\\s+(global:)?${word}(?![\\w-])|(?:Set-Alias|New-Alias)\\s+(?:-Name\\s+)?${word}(?![\\w-]))`, 'im').test(text);
+  const fn = new RegExp(`(?<![\\w-])(?:function|filter)[ \\t]+(?:(?:global|script|local|private):)?${word}(?![\\w-])`, 'im');
+  const parameter = `-(?:Force|PassThru|WhatIf|Confirm)|-\\w+(?::|[ \\t]+)[^\\s-]\\S*`;
+  const alias = new RegExp(`(?<![\\w-])(?:Set-Alias|New-Alias|sal|nal)(?:[ \\t]+(?:${parameter}))*?[ \\t]+(?:-Name(?::|[ \\t]+))?(['"]?)${word}\\1(?=[\\s;]|$)`, 'im');
+  return fn.test(text) || alias.test(text);
 }
 
 /** Replaces the block in place, or appends it after the profile's text. */

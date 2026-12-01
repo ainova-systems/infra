@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Named UIs: a connect target's `ui` names its host's loopback UIs; `infra connect <target> ui [<ui>]` and `infra ui [<ui>] [--target <t>]` list them or open one in the browser through the `web` tunnel, and `infra setup` installs a `ui` shortcut and the PowerShell command a target names with `command`.
+- Named UIs: a connect target's `ui` names its host's loopback UIs; `infra connect <target> ui [<ui>]` and `infra ui [<ui>] [--target <t>]` list them or open one in the browser through the `web` tunnel, and `infra setup` installs a `ui` shortcut and the PowerShell command a target names with `command`, bound to its project with the new `infra connect --project <p>`.
 
 ### Changed
 

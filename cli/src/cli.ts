@@ -42,12 +42,13 @@ Hosts (one host per run)
   infra render <host> --out <dir>     write the generated inventory and playbooks for inspection
 
 Operator
-  infra connect <target> [${ACTIONS.join('|')}] [<port>|<ui>] [--local-port <n>]
-                                      web <port> tunnels a loopback port; ui lists the target's UIs, ui <ui> opens one
+  infra connect <target> [${ACTIONS.join('|')}] [<port>|<ui>] [--local-port <n>] [--project <p>]
+                                      web <port> tunnels a loopback port; ui lists the target's UIs, ui <ui> opens one;
+                                      --project takes the target of that project only
   infra ui [<ui>] [--target <target>]   every UI of this and the linked projects, or open one
   infra link | infra unlink [<project>]   make this project's targets reachable from any directory
   infra setup                         link this project and install the shortcuts: dev = infra connect, ui = infra ui,
-                                      and each target's command = infra connect <target> ui
+                                      and each target's command = infra connect <target> ui --project <this project>
 
 Arguments after -- go to ansible-playbook (never --limit or --inventory). PowerShell drops a bare --, so without
 it they begin at the first argument the command does not take itself; for ssh, every word after the host.
@@ -464,13 +465,14 @@ function init(parsed: Parsed): number {
 }
 
 async function connectCommand(parsed: Parsed): Promise<number> {
-  only(parsed, ['local-port']);
+  only(parsed, ['local-port', 'project']);
   const [name, actionText, argument] = positionals(parsed, 1, 3, `infra connect <target> [${ACTIONS.join('|')}] [<port>|<ui>]`);
   const action = (actionText ?? 'connect') as Action;
   if (!ACTIONS.includes(action)) throw new InfraError(`unknown action '${actionText}' (${ACTIONS.join(', ')})`);
+  const owner = flag(parsed, 'project');
   if (action === 'ui') {
     if (parsed.flags.has('local-port')) throw new InfraError('port arguments belong to the web action');
-    const { project, target } = findTarget(name!);
+    const { project, target } = findTarget(name!, process.cwd(), owner);
     return connect(project, target, action, argument === undefined ? {} : { ui: argument });
   }
   const number = (text: string | undefined, what: string) => {
@@ -481,7 +483,7 @@ async function connectCommand(parsed: Parsed): Promise<number> {
   };
   const port = number(argument, 'the application port');
   const localPort = number(flag(parsed, 'local-port'), '--local-port');
-  const { project, target } = findTarget(name!);
+  const { project, target } = findTarget(name!, process.cwd(), owner);
   return connect(project, target, action, { ...(port !== undefined ? { port } : {}), ...(localPort !== undefined ? { localPort } : {}) });
 }
 
@@ -596,7 +598,7 @@ async function main(argv: string[]): Promise<number> {
       note(`linked ${project.manifest.project}${targets.length > 0 ? ` (targets: ${targets.join(', ')})` : ''}`);
       const names = ['dev', 'ui', ...commands.map((command) => command.name)].join(', ');
       if (isWindows) note(changed.length > 0 ? `shortcuts ${names} written to ${changed.join(' and ')}; open a new terminal` : `shortcuts ${names} are current`);
-      else note(`add the shortcuts to your shell: alias dev='infra connect' ui='infra ui'${commands.map((command) => ` ${command.name}='infra connect ${command.target} ui'`).join('')}`);
+      else note(`add the shortcuts to your shell: alias dev='infra connect' ui='infra ui'${commands.map((command) => ` ${command.name}='infra connect ${command.target} ui --project ${project.manifest.project}'`).join('')}`);
       return 0;
     }
     case 'unlink': {

@@ -67,16 +67,20 @@ export function reachableUis(cwd = process.cwd()): UiEntry[] {
   return projects.flatMap(({ project, current }) => project.manifest.connect.flatMap((target) => target.ui.map((ui) => ({ project, target, ui, current }))));
 }
 
-/** The current project's target of that name, else the one linked project that declares it. */
-export function findTarget(name: string, cwd = process.cwd()): { project: Project; target: ConnectTarget } {
+/**
+ * The current project's target of that name, else the one linked project that declares it. With an owner, only that
+ * project's target, from any directory: a project command opens its own project's target even where another project
+ * declares one of the same name.
+ */
+export function findTarget(name: string, cwd = process.cwd(), owner?: string): { project: Project; target: ConnectTarget } {
   if (findUp(cwd, MANIFEST)) {
     const project = loadProject(cwd);
     const target = project.manifest.connect.find((item) => item.name === name);
-    if (target) return { project, target };
+    if (target && (owner === undefined || project.manifest.project === owner)) return { project, target };
   }
   const matches: { project: Project; target: ConnectTarget }[] = [];
   for (const [linked, root] of Object.entries(readRegistry())) {
-    if (!existsSync(join(root, MANIFEST))) continue;
+    if ((owner !== undefined && linked !== owner) || !existsSync(join(root, MANIFEST))) continue;
     const project = loadProject(root);
     if (project.manifest.project !== linked) continue;
     const target = project.manifest.connect.find((item) => item.name === name);
@@ -84,5 +88,6 @@ export function findTarget(name: string, cwd = process.cwd()): { project: Projec
   }
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1) throw new InfraError(`target ${name} exists in ${matches.map((m) => m.project.manifest.project).join(' and ')}; run it from the project`);
+  if (owner !== undefined) throw new InfraError(`no connect target '${name}' in project ${owner} ('infra link' in that project links it)`);
   throw new InfraError(`no connect target '${name}' in this project or a linked one ('infra link' in a project links it)`);
 }

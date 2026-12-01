@@ -10,7 +10,7 @@ const UI = '# BEGIN infra ui\r\nfunction global:ui { infra ui @args }\r\n# END i
 const BLOCKS = BLOCK + UI;
 const OPS: Shortcut = { name: 'ops', target: 'demo1' };
 const command = (project: string, name: string, target: string) =>
-  `# BEGIN infra command ${project}/${name}\r\nfunction global:${name} { infra connect ${target} ui @args }\r\n# END infra command ${project}/${name}\r\n`;
+  `# BEGIN infra command ${project}/${name}\r\nfunction global:${name} { infra connect ${target} ui --project ${project} @args }\r\n# END infra command ${project}/${name}\r\n`;
 const withShortcut = (content: string, commands: Shortcut[] = []) => withShortcuts(content, 'p', 'demo', commands);
 
 test('adds the blocks, keeps the rest of the profile, and is idempotent', () => {
@@ -42,6 +42,26 @@ test('never replaces an unmanaged dev, ui or project command, but leaves similar
   assert.throws(() => withShortcut('Set-Alias dev code\r\n'), /unmanaged dev command/);
   assert.throws(() => withShortcut('function global:ui { start-ui }\r\n'), /unmanaged ui command/);
   assert.throws(() => withShortcut('New-Alias -Name ops Invoke-Ops\r\n', [OPS]), /unmanaged ops command/);
+  // Quoted names, -Name after other parameters, the short alias commands, filters and every scope.
+  for (const definition of [
+    "Set-Alias -Name 'ops' -Value Get-Process",
+    'Set-Alias "ops" Get-Process',
+    'Set-Alias -Name:ops Get-Process',
+    'Set-Alias -Value Get-Process -Scope Global -Name ops',
+    'New-Alias -Force -Name ops Get-Process',
+    'sal ops Get-Process',
+    'nal -Name "ops" Get-Process',
+    'function script:ops { }',
+    'function Local:ops { }',
+    'function private:ops { }',
+    'filter ops { $_ }',
+  ]) {
+    assert.throws(() => withShortcut(`${definition}\r\n`, [OPS]), /unmanaged ops command/, definition);
+  }
+  // An alias pointing at the name, a description holding it, or a longer name defines nothing of that name.
+  for (const other of ['Set-Alias -Name o -Value ops', 'Set-Alias o ops', 'Set-Alias -Description "my ops" -Name o -Value x', "Set-Alias -Name 'ops-log' x", 'function personal:ops-log { }', 'personal ops']) {
+    assert.equal(withShortcut(`${other}\r\n`, [OPS]), `${other}\r\n${BLOCKS}${command('demo', 'ops', 'demo1')}`, other);
+  }
   assert.equal(withShortcut('function dev-notes { code ~/notes }\r\nfunction ops-log {}\r\n', [OPS]), `function dev-notes { code ~/notes }\r\nfunction ops-log {}\r\n${BLOCKS}${command('demo', 'ops', 'demo1')}`);
   assert.throws(() => withShortcut('# BEGIN infra dev\r\nfunction global:dev {}\r\n'), /malformed managed block/);
   assert.throws(() => withShortcut(`${BLOCKS}# BEGIN infra command demo/ops\r\n`), /malformed managed block '# BEGIN infra command demo\/ops'/);

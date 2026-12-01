@@ -418,6 +418,34 @@ test('ui resolves the linked projects from any directory', async () => {
   }
 });
 
+test('connect --project takes that project\'s target, from another project or where two linked projects share the name', async () => {
+  const demo = uiFixture(5080);
+  const shop = uiFixture(5090);
+  writeFileSync(join(shop.root, 'infra.yaml'), readFileSync(join(shop.root, 'infra.yaml'), 'utf8').replace('project: demo', 'project: shop'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'infra-elsewhere-'));
+  const listing = (port: number) => `app   http://127.0.0.1:${port}/\ndocs  http://127.0.0.1:5081/\n`;
+  try {
+    await operator(async () => {
+      await inProject(demo.root, () => capture(() => main(['link'])));
+      await inProject(shop.root, () => capture(() => main(['link'])));
+      // Without --project the current project's target wins, and outside a project a shared name is ambiguous.
+      assert.equal((await inProject(shop.root, () => capture(() => main(['connect', 'demo2', 'ui'])))).out, listing(5090));
+      await assert.rejects(inProject(elsewhere, () => main(['connect', 'demo2', 'ui'])), /target demo2 exists in demo and shop/);
+      const fromShop = await inProject(shop.root, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'demo'])));
+      assert.equal(fromShop.code, 0, fromShop.err);
+      assert.equal(fromShop.out, listing(5080));
+      assert.equal((await inProject(elsewhere, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'shop'])))).out, listing(5090));
+      assert.equal((await inProject(demo.root, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'demo'])))).out, listing(5080));
+      await assert.rejects(inProject(elsewhere, () => main(['connect', 'demo2', 'ui', '--project', 'nosuch'])), /no connect target 'demo2' in project nosuch/);
+      await assert.rejects(inProject(shop.root, () => main(['connect', 'nosuch', 'ui', '--project', 'demo'])), /no connect target 'nosuch' in project demo/);
+    });
+  } finally {
+    demo.cleanup();
+    shop.cleanup();
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
 test('setup installs dev, ui and the project command, idempotently, and follows a renamed command', async () => {
   const fixture = uiFixture(5080);
   try {
@@ -429,7 +457,7 @@ test('setup installs dev, ui and the project command, idempotently, and follows 
       for (const text of read()) {
         assert.match(text, /^# BEGIN infra dev\r\nfunction global:dev \{ infra connect @args \}\r\n# END infra dev\r\n/m);
         assert.match(text, /^# BEGIN infra ui\r\nfunction global:ui \{ infra ui @args \}\r\n# END infra ui\r\n/m);
-        assert.match(text, /^# BEGIN infra command demo\/ops\r\nfunction global:ops \{ infra connect demo2 ui @args \}\r\n# END infra command demo\/ops\r\n/m);
+        assert.match(text, /^# BEGIN infra command demo\/ops\r\nfunction global:ops \{ infra connect demo2 ui --project demo @args \}\r\n# END infra command demo\/ops\r\n/m);
       }
       const first = read();
       await inProject(fixture.root, () => capture(() => main(['setup'])));
@@ -439,7 +467,7 @@ test('setup installs dev, ui and the project command, idempotently, and follows 
       writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('command: ops', 'command: abc'));
       await inProject(fixture.root, () => capture(() => main(['setup'])));
       for (const text of read()) {
-        assert.match(text, /function global:abc \{ infra connect demo2 ui @args \}/);
+        assert.match(text, /function global:abc \{ infra connect demo2 ui --project demo @args \}/);
         assert.doesNotMatch(text, /ops/);
       }
     });
