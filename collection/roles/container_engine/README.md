@@ -40,6 +40,10 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04 on x86_64 or aarch64 (`
 - An installed engine at another version fails the run; moving it is an explicit pin change with
   `container_engine_allow_upgrade` for that run, because an upgrade restarts every container.
 - The signing key is downloaded to a candidate file and trusted only when its primary fingerprint matches.
+- A dry run (`--check`) on a host without that candidate, a first install, downloads nothing: it reports the key URL
+  and the fingerprint it would require and the packages it would install, skips what needs the key or the installed
+  engine (version resolution, packages, holds, starting the daemons and their cleanup timers), and continues. A
+  candidate that exists is verified in a dry run as on an apply.
 - Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) naming the engine repository with another
   keyring stops the run before any apt call, naming the file: apt refuses conflicting `Signed-By` values. The role
   never deletes it.

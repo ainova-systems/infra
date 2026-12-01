@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Named UIs: a connect target's `ui` names its host's loopback UIs; `infra connect <target> ui [<ui>]` and `infra ui [<ui>] [--target <t>]` list them or open one in the browser through the `web` tunnel, and `infra setup` installs a `ui` shortcut and the PowerShell command a target names with `command`, bound to its project with the new `infra connect --project <p>`.
+
 ### Changed
 
 - Contributing: AI agents load this repository's conventions from `AGENTS.md`, and a release lands through a `release/X.Y.Z` pull request.
+
+### Fixed
+
+- `container_engine`: a dry run (`infra plan`, `--check`) on a host where the engine was never installed reports the signing key it would download and the fingerprint it would require and continues, instead of stopping at the missing key file.
+- `infra ssh <host> -- <command>` and `infra check|plan|apply|run ... -- <arguments>` work from Windows PowerShell and PowerShell 7, whose npm shim drops the `--`, instead of printing the usage.
 
 ## [0.5.3] - 2026-11-16
 

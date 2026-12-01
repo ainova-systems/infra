@@ -44,13 +44,25 @@ export interface Host {
   observed: string;
 }
 
+/** A loopback UI of the target's host, forwarded to the same port on the operator's 127.0.0.1. */
+export interface Ui {
+  name: string;
+  port: number;
+}
+
 export interface ConnectTarget {
   name: string;
   host: string;
   account: string;
   /** The account itself accepts the operator key; otherwise the admin connects and sudoes to it. */
   direct: boolean;
+  ui: Ui[];
+  /** The operator command infra setup defines as `infra connect <name> ui`. */
+  command?: string;
 }
+
+/** Commands the CLI and its shortcuts already own: a project command never takes one of them. */
+export const RESERVED_COMMANDS = ['dev', 'ui', 'infra'] as const;
 
 export interface Manifest {
   contract: number;
@@ -149,6 +161,22 @@ function readSecrets(reader: Reader, where: string, value: unknown): Secret[] {
   });
   if (new Set(secrets.map((secret) => secret.name)).size !== secrets.length) reader.fail(where, 'lists a secret twice');
   return secrets;
+}
+
+function readUi(reader: Reader, where: string, value: unknown): Ui[] {
+  if (value === undefined) return [];
+  if (!isRecord(value)) {
+    reader.fail(where, 'must map UI names to loopback ports');
+    return [];
+  }
+  const ui: Ui[] = [];
+  for (const [name, port] of Object.entries(value)) {
+    const at = `${where}.${name}`;
+    if (!ID.test(name)) reader.fail(at, 'UI names are lowercase kebab-case');
+    else if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) reader.fail(at, `${JSON.stringify(port)} is not a port (1-65535)`);
+    else ui.push({ name, port });
+  }
+  return ui;
 }
 
 function readHooks(reader: Reader, where: string, value: unknown): Hook[] {
@@ -286,15 +314,40 @@ export function parseManifest(raw: unknown, where = MANIFEST): Manifest {
           reader.fail(at, 'must be a mapping {host, account, direct}');
           continue;
         }
-        reader.keys(at, spec, ['host', 'account', 'direct']);
+        reader.keys(at, spec, ['host', 'account', 'direct', 'ui', 'command']);
         const host = reader.string(`${at}.host`, spec.host, ID);
         const account = reader.string(`${at}.account`, spec.account, ACCOUNT);
         if (spec.direct !== undefined && typeof spec.direct !== 'boolean') reader.fail(`${at}.direct`, 'must be true or false');
         if (host && !(isRecord(raw.hosts) && host in raw.hosts)) {
           reader.fail(`${at}.host`, `'${host}' is not a declared host`);
         }
-        if (host && account) connect.push({ name, host, account, direct: spec.direct === true });
+        const ui = readUi(reader, `${at}.ui`, spec.ui);
+        let command = spec.command === undefined ? undefined : reader.string(`${at}.command`, spec.command, ID);
+        if (command && (RESERVED_COMMANDS as readonly string[]).includes(command)) {
+          reader.fail(`${at}.command`, `'${command}' is reserved (${RESERVED_COMMANDS.join(', ')})`);
+          command = undefined;
+        } else if (command && ui.length === 0) {
+          reader.fail(`${at}.command`, 'names the command of the UIs, but the target declares no ui');
+        }
+        if (host && account) connect.push({ name, host, account, direct: spec.direct === true, ui, ...(command ? { command } : {}) });
       }
+    }
+  }
+
+  // A local port reaches one host, so an open port is always the UI that declares it; a command names one target.
+  const ports = new Map<number, { host: string; at: string }>();
+  const commands = new Map<string, string>();
+  for (const target of connect) {
+    for (const ui of target.ui) {
+      const at = `connect.${target.name}.ui.${ui.name}`;
+      const seen = ports.get(ui.port);
+      if (seen && seen.host !== target.host) reader.fail(at, `port ${ui.port} is also ${seen.at} on ${seen.host}; a local port reaches one host`);
+      else if (!seen) ports.set(ui.port, { host: target.host, at });
+    }
+    if (target.command) {
+      const other = commands.get(target.command);
+      if (other) reader.fail(`connect.${target.name}.command`, `'${target.command}' is also the command of connect.${other}`);
+      else commands.set(target.command, target.name);
     }
   }
 

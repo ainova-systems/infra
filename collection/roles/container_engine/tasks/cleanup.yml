@@ -81,7 +81,7 @@
   loop_control:
     loop_var: container_engine__daemon
     label: "{{ container_engine__daemon.account }}"
-  when: container_engine__cleanup.enabled | bool
+  when: container_engine__cleanup.enabled | bool and not container_engine__key_pending | bool
 
 - name: Read existing cleanup timers
   ansible.builtin.stat:

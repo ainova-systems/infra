@@ -20,3 +20,90 @@
           - host_base__admin_ids.results | length == 2
           - host_base__admin_ids.results | map(attribute='rc') | select('equalto', 0) | list | length == 0
         fail_msg: "a probe account exists on the control node; the probe needs absent accounts"
+
+- name: Plan and verify container_engine's signing key
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Create the key probe directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: infra-key-probe.
+      register: check_mode_probes_dir
+      check_mode: false
+
+    - name: Probe the signing key tasks
+      environment:
+        GNUPGHOME: "{{ check_mode_probes_dir.path }}/gnupg"
+      block:
+        # A first install: no candidate on the host, so the dry run reports the key and continues.
+        - name: Run container_engine's signing key tasks in check mode without a key candidate
+          ansible.builtin.include_role:
+            name: ainova.infra.container_engine
+            tasks_from: signing_key
+            public: true
+          vars:
+            container_engine__key_candidate: "{{ check_mode_probes_dir.path }}/absent.asc"
+
+        - name: Assert the key was reported, neither downloaded nor read
+          ansible.builtin.assert:
+            that:
+              - container_engine__key is skipped
+              - container_engine__key_preview.msg is search(container_engine_apt_key_url | regex_escape)
+              - container_engine__key_preview.msg is search(container_engine_apt_key_fingerprint)
+              - not (check_mode_probes_dir.path ~ '/absent.asc') is exists
+            fail_msg: "the dry run without a candidate reported {{ container_engine__key_preview.msg | default('nothing') }}"
+
+        - name: Create a keyring directory for a throwaway key
+          ansible.builtin.file:
+            path: "{{ check_mode_probes_dir.path }}/gnupg"
+            state: directory
+            mode: "0700"
+          check_mode: false
+
+        - name: Generate a throwaway key with another fingerprint
+          ansible.builtin.command:
+            argv: [gpg, --batch, --pinentry-mode, loopback, --passphrase, "", --quick-gen-key, infra key probe, ed25519, sign, never]
+          changed_when: true
+          check_mode: false
+
+        - name: Export the throwaway key as the candidate
+          ansible.builtin.command:
+            argv: [gpg, --batch, --armor, --output, "{{ check_mode_probes_dir.path }}/candidate.asc", --export, infra key probe]
+          changed_when: true
+          check_mode: false
+
+        # A candidate on the host is verified as on an apply, in check mode too.
+        - name: Run the signing key tasks in check mode against a candidate of another key
+          block:
+            - name: Run container_engine's signing key tasks with the throwaway candidate
+              ansible.builtin.include_role:
+                name: ainova.infra.container_engine
+                tasks_from: signing_key
+              vars:
+                container_engine__key_candidate: "{{ check_mode_probes_dir.path }}/candidate.asc"
+
+            - name: Fail when a key with another fingerprint was accepted
+              ansible.builtin.fail:
+                msg: the signing key assert accepted a key with another fingerprint
+          rescue:
+            - name: Assert the fingerprint assert refused the candidate
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert signing key fingerprint'
+                  - container_engine__key.stdout is search('^fpr:', multiline=True)
+                fail_msg: "the probe stopped at {{ ansible_failed_task.name }}"
+      always:
+        - name: Stop the throwaway key's agent
+          ansible.builtin.command:
+            argv: [gpgconf, --kill, all]
+          changed_when: false
+          check_mode: false
+          failed_when: false
+
+        - name: Remove the key probe directory
+          ansible.builtin.file:
+            path: "{{ check_mode_probes_dir.path }}"
+            state: absent
+          check_mode: false

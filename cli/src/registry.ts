@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { loadProject, MANIFEST, type ConnectTarget, type Project } from './manifest.ts';
+import { loadProject, MANIFEST, type ConnectTarget, type Project, type Ui } from './manifest.ts';
 import { InfraError, findUp, isWindows } from './util.ts';
 
 /**
@@ -47,16 +47,40 @@ export function unlink(name: string): boolean {
   return true;
 }
 
-/** The current project's target of that name, else the one linked project that declares it. */
-export function findTarget(name: string, cwd = process.cwd()): { project: Project; target: ConnectTarget } {
+/** A UI with the target that reaches it; current: declared by the project of the working directory. */
+export interface UiEntry {
+  project: Project;
+  target: ConnectTarget;
+  ui: Ui;
+  current: boolean;
+}
+
+/** Every UI of the current project, then of every other linked project. */
+export function reachableUis(cwd = process.cwd()): UiEntry[] {
+  const projects: { project: Project; current: boolean }[] = [];
+  if (findUp(cwd, MANIFEST)) projects.push({ project: loadProject(cwd), current: true });
+  for (const [linked, root] of Object.entries(readRegistry())) {
+    if (!existsSync(join(root, MANIFEST)) || projects.some((item) => resolve(item.project.root) === resolve(root))) continue;
+    const project = loadProject(root);
+    if (project.manifest.project === linked) projects.push({ project, current: false });
+  }
+  return projects.flatMap(({ project, current }) => project.manifest.connect.flatMap((target) => target.ui.map((ui) => ({ project, target, ui, current }))));
+}
+
+/**
+ * The current project's target of that name, else the one linked project that declares it. With an owner, only that
+ * project's target, from any directory: a project command opens its own project's target even where another project
+ * declares one of the same name.
+ */
+export function findTarget(name: string, cwd = process.cwd(), owner?: string): { project: Project; target: ConnectTarget } {
   if (findUp(cwd, MANIFEST)) {
     const project = loadProject(cwd);
     const target = project.manifest.connect.find((item) => item.name === name);
-    if (target) return { project, target };
+    if (target && (owner === undefined || project.manifest.project === owner)) return { project, target };
   }
   const matches: { project: Project; target: ConnectTarget }[] = [];
   for (const [linked, root] of Object.entries(readRegistry())) {
-    if (!existsSync(join(root, MANIFEST))) continue;
+    if ((owner !== undefined && linked !== owner) || !existsSync(join(root, MANIFEST))) continue;
     const project = loadProject(root);
     if (project.manifest.project !== linked) continue;
     const target = project.manifest.connect.find((item) => item.name === name);
@@ -64,5 +88,6 @@ export function findTarget(name: string, cwd = process.cwd()): { project: Projec
   }
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1) throw new InfraError(`target ${name} exists in ${matches.map((m) => m.project.manifest.project).join(' and ')}; run it from the project`);
+  if (owner !== undefined) throw new InfraError(`no connect target '${name}' in project ${owner} ('infra link' in that project links it)`);
   throw new InfraError(`no connect target '${name}' in this project or a linked one ('infra link' in a project links it)`);
 }

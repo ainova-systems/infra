@@ -48,11 +48,21 @@ hosts:
 connect:
   shop1: { host: shop-dev-01, account: coder, direct: true }   # direct: the account takes the operator key
   shop2: { host: shop-dev-01, account: helper }                # else: the admin, then sudo -iu helper
+  ops:
+    host: shop-staging-01
+    account: viewer
+    ui: { gatus: 5380, app: 5080 }  # loopback UIs of the host: name -> port, the same port on the operator's 127.0.0.1
+    command: ops                    # the PowerShell command infra setup defines as infra connect ops ui --project shop
 ```
 
 A role name resolves to the project's `roles/<name>` when it exists, else to `ainova.infra.<name>`; a qualified name
 (`ns.collection.role`) passes unchanged. Unknown keys, a duplicate, a class used as a group or a host without roles
 are refused, with every problem listed at once.
+
+A connect target's `ui` names loopback UIs of its host. A UI name is lowercase kebab-case and its port an integer
+from 1 to 65535; two hosts never share a UI port in one manifest, because the local port is the same as the host's.
+`command` needs `ui`, is lowercase kebab-case, is never `dev`, `ui` or `infra`, and names one target. Both keys are
+optional: a manifest without them reads as before, so `contract` stays 1.
 
 ## The operator env file
 
@@ -85,15 +95,42 @@ the variables, never per operator.
 | `infra run <playbook> <host>` | one of the project's own playbooks, top level of its Ansible directory |
 | `infra trust <host> SHA256:<fp>` | records the host key only when it matches a fingerprint read out of band, for Ansible and the operator's ssh |
 | `infra ssh <host> [-- <command>]` | the admin account |
-| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|code]` | the coding account of a dev host; `web` tunnels a loopback port, `code` opens VS Code Remote SSH (direct targets) |
+| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code] [--project <p>]` | the coding account of a dev host; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH (direct targets); the target is the current project's, else the one linked project's that declares it, and `--project` takes only that project's |
+| `infra ui [<ui>] [--target <t>]` | every UI of this project and the linked ones, with its target and URL, or opens one: the current project's first, and a name two targets declare needs `--target` |
 | `infra link`, `infra unlink [<project>]` | makes the project's targets work from any directory |
-| `infra setup` | links the project and keeps a marked `dev` function (`dev <target>` is `infra connect <target>`) in both PowerShell profiles on Windows; replaces the per-repository installers' blocks, never an unmanaged `dev` |
+| `infra setup` | links the project and keeps marked functions in both PowerShell profiles on Windows: `dev` (`dev <target>` is `infra connect <target>`), `ui` (`infra ui`) and each target's `command` (`infra connect <target> ui --project <project>`, so it opens its own project's UIs from any directory); a re-run rewrites them and removes the project's commands `infra.yaml` no longer names; replaces the per-repository installers' blocks, never an unmanaged definition of these names |
 | `infra host add <id> --class <c> [--provider <p>] [--role <r>]...` | declares a planned host: manifest entry, `host_vars/<id>.yml`, its address name in the example |
 | `infra host retire <id>`, `infra host remove <id>` | keeps the record of a host that no longer runs; removes one never built or retired |
 | `infra render <host> --out <dir>` | writes the generated files for inspection |
 
 Arguments after `--` go to `ansible-playbook`, except `--limit` and `--inventory`, which the CLI owns. A role list
 (`--role`) becomes `--tags` for an apply and `role_checks_only` for a check.
+
+### UIs
+
+`infra connect <target> ui <ui>` opens a UI the target declares: when `127.0.0.1:<port>` already listens, it only
+opens the browser there, without reading the operator env file. Otherwise it starts the tunnel of `web` - ssh as the
+target's login, strict host keys, the address and the admin from the operator env file - opens the browser once the
+local port listens, and keeps the tunnel until Ctrl+C. Without a name it lists the target's UIs and their URLs.
+`infra ui` does the same by UI name across targets. After `infra setup`, with `command: ops` on the target `ops`:
+
+```powershell
+ops                # lists gatus and app with http://127.0.0.1:<port>/
+ops gatus          # opens http://127.0.0.1:5380/, starting the tunnel when nothing listens there
+ui gatus           # the same through infra ui; dev ops ui gatus through infra connect
+```
+
+### PowerShell
+
+Windows PowerShell and PowerShell 7 drop a bare `--` before npm's `infra.ps1` shim starts the CLI. The documented
+forms still work unchanged: without `--`, `infra ssh <host>` takes every word after the host as the remote command,
+and `check`, `plan`, `apply` and `run` pass everything from the first argument they do not take themselves (an option
+that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
+
+| Form | When |
+|---|---|
+| `infra plan <host> '--' --help` | The quoted separator reaches the CLI. Needed only when the arguments after it begin with `-h` or `--help`, which the CLI otherwise reads as its own help. |
+| `infra plan <host> -- --tags 'host_base,container_engine'` | PowerShell reads an unquoted `a,b` as a list and passes `a b`; quote a comma list. |
 
 ## Run guards
 

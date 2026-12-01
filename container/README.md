@@ -6,6 +6,7 @@ it builds the same toolchain in a virtualenv on the Linux side.
 | Component | Version | Source |
 |---|---|---|
 | Base image | `python:3.12.16-slim` by digest | `container/Dockerfile` |
+| OS packages | the base image's Debian release | `container/Dockerfile`: SSH client, git, and gpg for the signing-key probes |
 | ansible-core, boto3 / botocore | exact pins | `collection/requirements.txt` (the AWS SDK for `host_health` backup freshness) |
 | ansible-lint | exact pin | `collection/requirements-lint.txt` |
 | Collections | exact pins | `collection/requirements.yml` |

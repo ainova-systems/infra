@@ -5,6 +5,10 @@ container_engine__rootful: "{{ container_engine_mode == 'rootful' }}"
 container_engine__arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] | default(ansible_facts.architecture) }}"
 container_engine__keyring: /etc/apt/keyrings/container-engine-docker.asc
 container_engine__key_candidate: /etc/apt/keyrings/container-engine-docker.asc.candidate
+# A dry run on a host without the key candidate (a first install): the key and what needs it or the installed engine -
+# versions, packages, holds, starting the daemons and their cleanup timers - are reported or skipped, not attempted.
+container_engine__key_pending: >-
+  {{ ansible_check_mode and not (container_engine__key_candidate_stat.stat.exists | default(false)) }}
 container_engine__source_file: /etc/apt/sources.list.d/container-engine-docker.list
 container_engine__cleanup_script: /usr/local/libexec/container-engine-cleanup
 container_engine__rootful_socket: /var/run/docker.sock

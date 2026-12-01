@@ -88,6 +88,7 @@
       retries: 10
       delay: 3
       until: container_engine__user_info.rc == 0
+      when: not container_engine__key_pending | bool
 
     - name: Assert the daemon runs rootless
       ansible.builtin.assert:
@@ -95,3 +96,4 @@
           - "'rootless' in ((container_engine__user_info.stdout | from_json).SecurityOptions | default([]) | join(' '))"
         fail_msg: "The daemon of {{ container_engine__account }} is not rootless."
         quiet: true
+      when: not container_engine__key_pending | bool

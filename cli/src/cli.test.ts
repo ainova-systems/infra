@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { fullApply, main, parseArgs, runs, UPGRADE_ARGS } from './cli.ts';
+import { fullApply, main, parseArgs, runs, TAILS, UPGRADE_ARGS } from './cli.ts';
+import { processes } from './connect.ts';
 import { readRegistry } from './registry.ts';
 import type { RunRequest } from './runner.ts';
 import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
@@ -24,7 +26,9 @@ async function capture(run: () => Promise<number>): Promise<{ code: number; out:
   const err: string[] = [];
   const stdout = process.stdout.write.bind(process.stdout);
   const stderr = process.stderr.write.bind(process.stderr);
-  process.stdout.write = ((chunk: string) => (out.push(String(chunk)), true)) as typeof process.stdout.write;
+  // The CLI writes text; the test runner's own frames to its parent pass through.
+  process.stdout.write = ((chunk: unknown, ...rest: never[]) =>
+    typeof chunk === 'string' ? (out.push(chunk), true) : stdout(chunk as Uint8Array, ...rest)) as typeof process.stdout.write;
   process.stderr.write = ((chunk: string) => (err.push(String(chunk)), true)) as typeof process.stderr.write;
   try {
     return { code: await run(), out: out.join(''), err: err.join('') };
@@ -41,6 +45,57 @@ test('arguments: repeated flags, inline values, booleans and passthrough', () =>
   assert.deepEqual(parsed.flags.get('yes'), ['true']);
   assert.deepEqual(parsed.passthrough, ['-v', '--diff']);
   assert.throws(() => parseArgs(['--role']), /--role needs a value/);
+});
+
+// PowerShell drops a bare -- before npm's infra.ps1 shim starts node: these are the argv the CLI then receives.
+test('arguments without --: ssh takes every word after the host as the remote command', () => {
+  const ssh = TAILS.get('ssh');
+  for (const [argv, command] of [
+    [['web-01', 'uname', '-a'], ['uname', '-a']],
+    [['web-01', '--', 'uname', '-a'], ['uname', '-a']],
+    [['web-01', 'ls', '--', 'x'], ['ls', '--', 'x']],
+    [['web-01', 'docker', '--help'], ['docker', '--help']],
+    [['web-01', '--version'], ['--version']],
+    [['web-01'], []],
+  ]) {
+    const parsed = parseArgs(argv!, ssh);
+    assert.deepEqual(parsed.positional, ['web-01'], argv!.join(' '));
+    assert.deepEqual(parsed.passthrough, command, argv!.join(' '));
+    assert.equal(parsed.flags.size, 0, argv!.join(' '));
+  }
+});
+
+test('arguments without --: plan, apply, check and run pass from the first argument they do not take', () => {
+  const plan = parseArgs(['web-01', '--role', 'a', '--first-apply', '--list-tasks', '--role', 'b'], TAILS.get('plan'));
+  assert.deepEqual(plan.positional, ['web-01']);
+  assert.deepEqual(plan.flags.get('role'), ['a']);
+  assert.deepEqual(plan.passthrough, ['--list-tasks', '--role', 'b']);
+  const apply = parseArgs(['web-01', '--yes', '-vC', '-e', 'x=1'], TAILS.get('apply'));
+  assert.deepEqual([apply.flags.get('yes'), apply.passthrough], [['true'], ['-vC', '-e', 'x=1']]);
+  assert.deepEqual(parseArgs(['web-01', '--yes'], TAILS.get('plan')).passthrough, ['--yes']);
+  assert.deepEqual(parseArgs(['web-01', '--diff'], TAILS.get('check')).passthrough, ['--diff']);
+  const run = parseArgs(['maintenance.yml', 'web-01', '--check'], TAILS.get('run'));
+  assert.deepEqual([run.positional, run.passthrough], [['maintenance.yml', 'web-01'], ['--check']]);
+  // Help stays the CLI's own; an explicit -- still separates as before.
+  assert.deepEqual(parseArgs(['web-01', '-h'], TAILS.get('plan')).flags.get('help'), ['true']);
+  assert.deepEqual(parseArgs(['web-01', '--role=a', '--', '--help'], TAILS.get('plan')).passthrough, ['--help']);
+});
+
+test('ssh, plan and apply without -- reach the run instead of the usage', async () => {
+  const fixture = fixtureProject();
+  try {
+    for (const argv of [['ssh', 'demo-staging-01', 'uname', '-a'], ['plan', 'demo-staging-01', '--list-tasks'], ['apply', 'demo-staging-01', '--list-tasks']]) {
+      await assert.rejects(inProject(fixture.root, () => main(argv)), /demo-staging-01 has no address/, argv.join(' '));
+    }
+  } finally {
+    fixture.cleanup();
+  }
+  const plan = await firstRun(['plan', 'demo-staging-01', '--first-apply', '--list-tasks']);
+  assert.deepEqual(plan.requests[0]!.args!.slice(-3), ['--check', '--diff', '--list-tasks']);
+  const apply = await firstRun(['apply', 'demo-staging-01', '--first-apply', '--yes', '-v', '--check']);
+  assert.deepEqual(apply.requests[0]!.args!.slice(-2), ['-v', '--check']);
+  assert.equal(apply.after, apply.before);
+  await assert.rejects(firstRun(['check', 'demo-dev-01', '-l', 'all']), /the CLI sets the inventory and the limit/);
 });
 
 test('validate passes a conforming project and fails a broken one', async () => {
@@ -280,5 +335,143 @@ test('init creates a manifest a fresh project validates against once locked', as
     await assert.rejects(inProject(root, () => main(['init'])), /already exists/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A project whose targets demo1 and demo2 on demo-dev-01 both declare app; demo2 names its command. */
+function uiFixture(port: number, command = 'ops') {
+  return fixtureProject({
+    'infra.yaml': MANIFEST_TEXT.replace('  demo1: { host: demo-dev-01, account: coder, direct: true }\n', `  demo1: { host: demo-dev-01, account: coder, direct: true, ui: { app: ${port} } }\n`).replace(
+      '  demo2: { host: demo-dev-01, account: other }\n',
+      `  demo2: { host: demo-dev-01, account: other, ui: { app: ${port}, docs: 5081 }, command: ${command} }\n`,
+    ),
+  });
+}
+
+/** Runs with an empty registry and profile directory, the browser recorded instead of started. */
+async function operator<T>(run: (dirs: { config: string; profiles: string; browser: string[] }) => Promise<T>): Promise<T> {
+  const config = mkdtempSync(join(tmpdir(), 'infra-config-'));
+  const profiles = mkdtempSync(join(tmpdir(), 'infra-profiles-'));
+  const browser: string[] = [];
+  const original = processes.browser;
+  process.env.INFRA_CONFIG_DIR = config;
+  process.env.INFRA_PROFILE_DIR = profiles;
+  processes.browser = (url) => void browser.push(url);
+  try {
+    return await run({ config, profiles, browser });
+  } finally {
+    processes.browser = original;
+    delete process.env.INFRA_CONFIG_DIR;
+    delete process.env.INFRA_PROFILE_DIR;
+    rmSync(config, { recursive: true, force: true });
+    rmSync(profiles, { recursive: true, force: true });
+  }
+}
+
+test('ui lists every UI with its target; a name two targets declare needs --target', async () => {
+  const server = createServer((socket) => socket.destroy());
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const fixture = uiFixture(port);
+  try {
+    await operator(async ({ browser }) => {
+      const listed = await inProject(fixture.root, () => capture(() => main(['ui'])));
+      assert.equal(listed.code, 0, listed.err);
+      assert.match(listed.out, /^UI\s+TARGET\s+PROJECT\s+URL\n/);
+      assert.ok(listed.out.includes(`app   demo1   demo     http://127.0.0.1:${port}/\n`), listed.out);
+      assert.ok(listed.out.includes(`app   demo2   demo     http://127.0.0.1:${port}/\n`), listed.out);
+      assert.match(listed.out, /^docs\s+demo2\s+demo\s+http:\/\/127\.0\.0\.1:5081\/$/m);
+      await assert.rejects(inProject(fixture.root, () => main(['ui', 'app'])), /UI 'app' is declared by the targets demo1 \(demo\), demo2 \(demo\); name one with --target <target>/);
+      await assert.rejects(inProject(fixture.root, () => main(['ui', 'nosuch'])), /no UI 'nosuch' \(UIs: app, docs\)/);
+      // The port listens: the browser opens and nothing reads the operator env.
+      const opened = await inProject(fixture.root, () => capture(() => main(['ui', 'app', '--target', 'demo2'])));
+      assert.equal(opened.code, 0, opened.err);
+      assert.equal(opened.out, `http://127.0.0.1:${port}/\n`);
+      const viaTarget = await inProject(fixture.root, () => capture(() => main(['connect', 'demo2', 'ui', 'app'])));
+      assert.equal(viaTarget.code, 0, viaTarget.err);
+      assert.deepEqual(browser, [`http://127.0.0.1:${port}/`, `http://127.0.0.1:${port}/`]);
+      const targetList = await inProject(fixture.root, () => capture(() => main(['connect', 'demo2', 'ui'])));
+      assert.equal(targetList.out, `app   http://127.0.0.1:${port}/\ndocs  http://127.0.0.1:5081/\n`);
+      await assert.rejects(inProject(fixture.root, () => main(['connect', 'demo2', 'ui', 'app', '--local-port', '9'])), /port arguments belong to the web action/);
+    });
+  } finally {
+    server.close();
+    fixture.cleanup();
+  }
+});
+
+test('ui resolves the linked projects from any directory', async () => {
+  const fixture = uiFixture(5080);
+  const elsewhere = mkdtempSync(join(tmpdir(), 'infra-elsewhere-'));
+  try {
+    await operator(async () => {
+      await inProject(fixture.root, () => capture(() => main(['link'])));
+      const listed = await inProject(elsewhere, () => capture(() => main(['ui', '--target', 'demo2'])));
+      assert.equal(listed.code, 0, listed.err);
+      assert.equal(listed.out.trim().split('\n').length, 3);
+      await assert.rejects(inProject(elsewhere, () => main(['ui', 'docs', '--target', 'demo1'])), /no UI 'docs' \(UIs: app\)/);
+      await assert.rejects(inProject(elsewhere, () => main(['ui', '--target', 'nosuch'])), /no connect target 'nosuch' with a ui/);
+    });
+  } finally {
+    fixture.cleanup();
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+test('connect --project takes that project\'s target, from another project or where two linked projects share the name', async () => {
+  const demo = uiFixture(5080);
+  const shop = uiFixture(5090);
+  writeFileSync(join(shop.root, 'infra.yaml'), readFileSync(join(shop.root, 'infra.yaml'), 'utf8').replace('project: demo', 'project: shop'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'infra-elsewhere-'));
+  const listing = (port: number) => `app   http://127.0.0.1:${port}/\ndocs  http://127.0.0.1:5081/\n`;
+  try {
+    await operator(async () => {
+      await inProject(demo.root, () => capture(() => main(['link'])));
+      await inProject(shop.root, () => capture(() => main(['link'])));
+      // Without --project the current project's target wins, and outside a project a shared name is ambiguous.
+      assert.equal((await inProject(shop.root, () => capture(() => main(['connect', 'demo2', 'ui'])))).out, listing(5090));
+      await assert.rejects(inProject(elsewhere, () => main(['connect', 'demo2', 'ui'])), /target demo2 exists in demo and shop/);
+      const fromShop = await inProject(shop.root, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'demo'])));
+      assert.equal(fromShop.code, 0, fromShop.err);
+      assert.equal(fromShop.out, listing(5080));
+      assert.equal((await inProject(elsewhere, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'shop'])))).out, listing(5090));
+      assert.equal((await inProject(demo.root, () => capture(() => main(['connect', 'demo2', 'ui', '--project', 'demo'])))).out, listing(5080));
+      await assert.rejects(inProject(elsewhere, () => main(['connect', 'demo2', 'ui', '--project', 'nosuch'])), /no connect target 'demo2' in project nosuch/);
+      await assert.rejects(inProject(shop.root, () => main(['connect', 'nosuch', 'ui', '--project', 'demo'])), /no connect target 'nosuch' in project demo/);
+    });
+  } finally {
+    demo.cleanup();
+    shop.cleanup();
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+test('setup installs dev, ui and the project command, idempotently, and follows a renamed command', async () => {
+  const fixture = uiFixture(5080);
+  try {
+    await operator(async ({ profiles }) => {
+      const files = ['WindowsPowerShell', 'PowerShell'].map((edition) => join(profiles, edition, 'profile.ps1'));
+      const read = () => files.map((file) => readFileSync(file, 'utf8'));
+      const result = await inProject(fixture.root, () => capture(() => main(['setup'])));
+      assert.equal(result.code, 0, result.err);
+      for (const text of read()) {
+        assert.match(text, /^# BEGIN infra dev\r\nfunction global:dev \{ infra connect @args \}\r\n# END infra dev\r\n/m);
+        assert.match(text, /^# BEGIN infra ui\r\nfunction global:ui \{ infra ui @args \}\r\n# END infra ui\r\n/m);
+        assert.match(text, /^# BEGIN infra command demo\/ops\r\nfunction global:ops \{ infra connect demo2 ui --project demo @args \}\r\n# END infra command demo\/ops\r\n/m);
+      }
+      const first = read();
+      await inProject(fixture.root, () => capture(() => main(['setup'])));
+      assert.deepEqual(read(), first);
+
+      const manifest = join(fixture.root, 'infra.yaml');
+      writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('command: ops', 'command: abc'));
+      await inProject(fixture.root, () => capture(() => main(['setup'])));
+      for (const text of read()) {
+        assert.match(text, /function global:abc \{ infra connect demo2 ui --project demo @args \}/);
+        assert.doesNotMatch(text, /ops/);
+      }
+    });
+  } finally {
+    fixture.cleanup();
   }
 });
