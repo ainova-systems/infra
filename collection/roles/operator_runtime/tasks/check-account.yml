@@ -1,0 +1,141 @@
+---
+# Read-only checks for one account (loop_var operator_runtime__account). Commands run as the account through
+# runuser; findings are appended to operator_runtime__check_failures.
+
+- name: Resolve {{ operator_runtime__account }}
+  ansible.builtin.set_fact:
+    operator_runtime__home: "{{ operator_runtime__account_of[operator_runtime__account].home }}"
+    operator_runtime__uid: "{{ operator_runtime__account_of[operator_runtime__account].uid }}"
+    operator_runtime__instances_here: "{{ operator_runtime_instances | selectattr('account', 'equalto', operator_runtime__account) | list }}"
+
+- name: Read the linger flag of {{ operator_runtime__account }}
+  ansible.builtin.stat:
+    path: /var/lib/systemd/linger/{{ operator_runtime__account }}
+    get_checksum: false
+  register: operator_runtime__linger
+
+# The account's files are read as the account, so a link in its home never makes root read the file it names,
+# and bounded, so a FIFO or a large file cannot stall the check.
+- name: Read the environment files of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ operator_runtime__home }}/.config/operator/{{ item.project }}.env"
+  loop: "{{ operator_runtime__instances_here }}"
+  loop_control:
+    label: "{{ item.project }}"
+  register: operator_runtime__envs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the units of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ operator_runtime__home }}/.config/systemd/user/{{ item }}"
+  loop: >-
+    {{ ['operator@.service']
+       + ([operator_runtime__update_unit ~ '.service', operator_runtime__update_unit ~ '.timer']
+          if operator_runtime_update_mode == 'channel' else []) }}
+  register: operator_runtime__units
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Run the CLI as {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - env
+      - -i
+      - HOME={{ operator_runtime__home }}
+      - PATH={{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}
+      - operator
+      - --version
+  register: operator_runtime__version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the service states of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - env
+      - XDG_RUNTIME_DIR=/run/user/{{ operator_runtime__uid }}
+      - systemctl
+      - --user
+      - show
+      - "{{ item }}"
+      - --property=UnitFileState
+      - --property=ActiveState
+      - --property=Result
+  loop: >-
+    {{ (operator_runtime__instances_here | map(attribute='project') | map('regex_replace', '^(.*)$', 'operator@\1.service') | list)
+       + ([operator_runtime__update_unit ~ '.timer', operator_runtime__update_unit ~ '.service']
+          if operator_runtime_update_mode == 'channel' else []) }}
+  register: operator_runtime__states
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Record the findings of {{ operator_runtime__account }}
+  ansible.builtin.set_fact:
+    operator_runtime__check_failures: "{{ operator_runtime__check_failures + operator_runtime__found }}"
+    operator_runtime__check_versions: >-
+      {{ operator_runtime__check_versions
+         + [operator_runtime__account ~ ' ' ~ (operator_runtime__version.stdout | trim if operator_runtime__version.rc == 0 else 'no CLI')
+            ~ ' running ' ~ (operator_runtime__instances_here | map(attribute='project') | map('regex_replace', '^', 'operator@') | join(', '))] }}
+  vars:
+    operator_runtime__found_text: >-
+      {{ '' if operator_runtime__linger.stat.exists else operator_runtime__account ~ ' has no linger;' }}
+      {%- if operator_runtime__version.rc != 0 -%}
+      operator is not on the service PATH of {{ operator_runtime__account }};
+      {%- endif -%}
+      {%- for r in operator_runtime__envs.results -%}
+      {%-   if r.rc != 0 or (r.stdout | trim) != (lookup('ansible.builtin.template', 'operator.env.j2',
+              template_vars={'operator_runtime__instance': r.item, 'operator_runtime__home': operator_runtime__home}) | trim) -%}
+      {{ operator_runtime__account }} ~/.config/operator/{{ r.item.project }}.env differs from the role;
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for r in operator_runtime__units.results -%}
+      {%-   if r.rc != 0 or (r.stdout | trim) != (lookup('ansible.builtin.template', r.item ~ '.j2',
+              template_vars={'operator_runtime__account': operator_runtime__account, 'operator_runtime__home': operator_runtime__home}) | trim) -%}
+      {{ operator_runtime__account }} ~/.config/systemd/user/{{ r.item }} differs from the role;
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for r in operator_runtime__states.results -%}
+      {%-   if r.item.endswith('.timer') or (r.item.startswith('operator@')) -%}
+      {%-     if not ('UnitFileState=enabled' in r.stdout_lines and 'ActiveState=active' in r.stdout_lines) -%}
+      {{ operator_runtime__account }} {{ r.item }} not enabled and active;
+      {%-     endif -%}
+      {%-   elif 'Result=success' not in r.stdout_lines -%}
+      {{ operator_runtime__account }} last CLI update failed ({{ r.item }});
+      {%-   endif -%}
+      {%- endfor -%}
+    operator_runtime__found: "{{ (operator_runtime__found_text | default('', true)).split(';') | map('trim') | select | list }}"

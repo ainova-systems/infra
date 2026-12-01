@@ -107,3 +107,39 @@
             path: "{{ check_mode_probes_dir.path }}"
             state: absent
           check_mode: false
+
+- name: Plan a first channel apply of an account without the Operator CLI
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    check_mode_probes_account: "{{ lookup('ansible.builtin.pipe', 'id -un') }}"
+  tasks:
+    # runuser refuses a control node that is not root, which reads as an account without the CLI. An apply in
+    # channel mode installs it, so the dry run must not stop at the CLI requirement; a later task may still fail
+    # on the control node, which the rescue accepts.
+    - name: Probe operator_runtime's account tasks
+      block:
+        - name: Run operator_runtime's account tasks in check mode in channel mode
+          ansible.builtin.include_role:
+            name: ainova.infra.operator_runtime
+            tasks_from: account
+          vars:
+            operator_runtime__account: "{{ check_mode_probes_account }}"
+            operator_runtime__account_of: >-
+              {{ {check_mode_probes_account: {'home': lookup('ansible.builtin.env', 'HOME'), 'uid': lookup('ansible.builtin.pipe', 'id -u')}} }}
+            operator_runtime_instances: [{account: "{{ check_mode_probes_account }}", project: probe, manifest: /nonexistent/operator.yaml}]
+            operator_runtime_update_mode: channel
+      rescue:
+        - name: Assert the dry run passed the CLI requirement
+          ansible.builtin.assert:
+            that:
+              - operator_runtime__cli is defined
+              - ansible_failed_task.name is not search('^Assert the CLI')
+            fail_msg: "the dry run stopped at {{ ansible_failed_task.name }}"
+
+    - name: Assert the probe ran without the CLI
+      ansible.builtin.assert:
+        that:
+          - operator_runtime__cli.rc != 0
+        fail_msg: the control node's account has the Operator CLI; the probe needs an account without it

@@ -1,0 +1,19 @@
+# Managed by the operator_runtime role; local edits are overwritten.
+# One instance per project: operator@<project>.service reads ~/.config/operator/<project>.env.
+[Unit]
+Description=Operator runtime for %i
+After=network-online.target herdr.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/operator/%i.env
+ExecStart=/usr/bin/env operator run
+Restart=always
+RestartSec=5
+# The daemon releases its leader lease on SIGTERM; running jobs are detached and keep running.
+KillMode=process
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

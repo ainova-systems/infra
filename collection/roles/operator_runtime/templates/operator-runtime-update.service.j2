@@ -1,0 +1,11 @@
+# Managed by the operator_runtime role; local edits are overwritten.
+[Unit]
+Description=Update the Operator CLI from {{ operator_runtime_package }}@{{ operator_runtime_update_channel }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH={{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}
+ExecStart={{ operator_runtime_update_command }} {{ operator_runtime_package }} {{ operator_runtime_update_channel }}{% for i in operator_runtime_instances if i.account == operator_runtime__account %} operator@{{ i.project }}.service{% endfor %}
+

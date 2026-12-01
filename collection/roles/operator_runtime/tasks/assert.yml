@@ -1,0 +1,105 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['26.04', '24.04']
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: operator_runtime supports Ubuntu 26.04 and 24.04 with systemd only.
+    quiet: true
+
+- name: Assert operator_runtime inputs
+  ansible.builtin.assert:
+    that:
+      - operator_runtime_instances is sequence and operator_runtime_instances is not string
+      - operator_runtime_instances | length > 0
+      - operator_runtime_instances | reject('mapping') | list | length == 0
+      - >-
+        operator_runtime_instances | map('dict2items') | map('map', attribute='key') | map('list')
+        | map('difference', operator_runtime__instance_keys) | map('length') | select('gt', 0) | list | length == 0
+      - operator_runtime_instances | selectattr('account', 'undefined') | list | length == 0
+      - operator_runtime_instances | selectattr('project', 'undefined') | list | length == 0
+      - operator_runtime_instances | selectattr('manifest', 'undefined') | list | length == 0
+      - >-
+        operator_runtime_instances | map(attribute='account') | map('string')
+        | reject('match', '^[a-z_][a-z0-9_-]{0,31}$') | list | length == 0
+      - "'root' not in (operator_runtime_instances | map(attribute='account') | list)"
+      - >-
+        operator_runtime_instances | map(attribute='project') | map('string')
+        | reject('match', operator_runtime__project_pattern) | list | length == 0
+      - >-
+        operator_runtime_instances | map(attribute='manifest') | map('string')
+        | reject('match', operator_runtime__path_pattern) | list | length == 0
+      - >-
+        operator_runtime_instances | selectattr('host', 'defined') | map(attribute='host') | map('string')
+        | reject('match', operator_runtime__host_pattern) | list | length == 0
+      - >-
+        operator_runtime_instances | selectattr('env_file', 'defined') | map(attribute='env_file') | map('string')
+        | reject('match', operator_runtime__path_pattern) | list | length == 0
+      # One service per account and project.
+      - >-
+        operator_runtime_instances | map(attribute='account') | zip(operator_runtime_instances | map(attribute='project')) | map('join', '/') | unique | length
+        == operator_runtime_instances | length
+      - operator_runtime_path is sequence and operator_runtime_path is not string
+      - operator_runtime_path | length > 0
+      - operator_runtime_path | map('string') | reject('match', operator_runtime__path_entry_pattern) | list | length == 0
+      - operator_runtime_update_mode in ['manual', 'channel']
+      - operator_runtime_package is match('^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$')
+      - operator_runtime_update_channel is match('^[a-z][a-z0-9._-]*$')
+      - operator_runtime_update_interval_hours | int in [1, 2, 3, 4, 6, 8, 12, 24]
+      - operator_runtime_update_randomized_delay | string is match('^[0-9a-z ]+$')
+      - operator_runtime_update_command is match(operator_runtime__path_pattern)
+    fail_msg: >-
+      operator_runtime_instances lists {account, project, manifest, host?, env_file?} entries: an unprivileged account
+      name, a lowercase project name, absolute paths of letters, digits, '.', '_', '-' and '/', and one entry per
+      account and project; operator_runtime_path lists absolute or "~/" directories; update mode manual|channel, an
+      npm package name and dist-tag, an interval that divides 24 and an absolute updater path.
+    quiet: true
+
+- name: Read the passwd entries of the accounts
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item }}"]
+  loop: "{{ operator_runtime__accounts }}"
+  register: operator_runtime__passwd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read sudo rights of the accounts
+  ansible.builtin.command:
+    argv: [sudo, -n, -l, -U, "{{ item }}"]
+  loop: "{{ operator_runtime__accounts }}"
+  register: operator_runtime__sudo
+  environment:
+    LC_ALL: C
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Some sudo implementations exit 0 on a denied listing; require the denial text.
+- name: Assert the accounts exist and are unprivileged
+  ansible.builtin.assert:
+    that:
+      - operator_runtime__passwd.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+      - >-
+        operator_runtime__passwd.results | map(attribute='stdout') | map('split', ':') | map(attribute=2)
+        | map('int') | select('equalto', 0) | list | length == 0
+      - >-
+        operator_runtime__sudo.results | rejectattr('stdout', 'match', '^User \S+ is not allowed to run sudo on .*\.$')
+        | list | length == 0
+    fail_msg: >-
+      Every account in operator_runtime_instances must exist (apply dev_workstation first), not be root and hold no
+      sudo rights.
+    quiet: true
+
+- name: Map each account to its uid and home
+  ansible.builtin.set_fact:
+    operator_runtime__account_of: >-
+      {%- set out = {} -%}
+      {%- for r in operator_runtime__passwd.results -%}
+      {%-   set f = r.stdout.split(':') -%}
+      {%-   set _ = out.update({r.item: {'uid': f[2], 'home': f[5]}}) -%}
+      {%- endfor -%}
+      {{ out }}

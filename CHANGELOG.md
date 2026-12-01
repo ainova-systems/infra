@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `operator_runtime` role: the Operator runtime as the systemd user service `operator@<project>` of a coding account, with its environment file (manifest, host, `PATH`) and lingering, so a host's provisioning includes the service that runs a project's agent pipeline. The CLI stays in the account's `~/.local`, installed and upgraded by the account itself, or kept on an npm dist-tag by a user timer that never downgrades a newer local build.
+
 ### Changed
 
 - Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow by name without a permission prompt; waiving a success factor with `--skip-factors` still prompts.
@@ -16,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `agent_workstation`: the Herdr service loads `dev_workstation`'s toolchain environment (`agent_workstation_herdr_environment_files`), so the agents it starts get `DOTNET_ROOT` and `dev_workstation_environment` like a login shell does; a running console picks it up at its next restart, and the check fails while the loaded unit lacks a listed file.
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
+- `dev_workstation`: a pinned Node.js version installs again after NodeSource publishes a newer release: the apt preference names the pinned version instead of the repository, whose package-specific pin outranked the version the apt module requests. GitHub CLI is pinned by version the same way, which selects its pin only while its repository still serves it. Node.js is pinned to 26.14.0.
 - `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 - `collection/scripts/validate.sh` passes in the control container, whose image already holds the pinned collections, instead of failing to resolve them on a fresh checkout.
 - `compose_host`: the check reads the deploy account's `~/.ssh/authorized_keys` as the account, only when it is a regular file, for at most ten seconds and 64 KiB, so a link there no longer makes root read the file it names into the run's output and a FIFO no longer stalls the check; a file larger than 64 KiB fails the check.
