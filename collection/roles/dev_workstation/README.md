@@ -161,7 +161,7 @@ account, then re-apply. The role never deletes account files.
 | `dev_workstation_node_key_url`, `_key_fingerprints` | NodeSource key | Accepted primary-key fingerprints |
 | `dev_workstation_corepack_version` | `0.36.0` | Exact Corepack |
 | `dev_workstation_pnpm_fallback_version` | `9.15.9` | pnpm for repositories without `packageManager` |
-| `dev_workstation_gh_version` | `2.102.0` | Exact GitHub CLI |
+| `dev_workstation_gh_version` | `2.106.0` | Exact GitHub CLI; its repository serves only the newest release |
 | `dev_workstation_gh_key_url`, `_key_fingerprints` | GitHub CLI key | Accepted primary-key fingerprints |
 | `dev_workstation_gh_wrapper`, `_gh_wrapper_path` | `true`, `/usr/local/bin/gh` | [GitHub CLI](#github-cli) wrapper |
 | `dev_workstation_intelligence_package` | `@ainova-systems/intelligence` | npm package |

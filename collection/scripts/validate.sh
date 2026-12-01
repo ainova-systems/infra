@@ -65,7 +65,9 @@ fi
 mkdir -p "$COLLECTIONS/ansible_collections/ainova"
 ln -sfn "$ROOT" "$COLLECTIONS/ansible_collections/ainova/infra"
 ansible-galaxy collection install -r requirements.yml -p "$COLLECTIONS" >/dev/null
-export ANSIBLE_COLLECTIONS_PATH="$COLLECTIONS"
+# Galaxy installs nothing when Ansible's default paths already hold the pinned versions (the control
+# container), so those paths stay on the search path after the scratch one.
+export ANSIBLE_COLLECTIONS_PATH="$COLLECTIONS:$HOME/.ansible/collections:/usr/share/ansible/collections"
 export ANSIBLE_LOCAL_TEMP="$SCRATCH/ansible-tmp"
 
 echo "syntax-check tests/all-roles.yml"
