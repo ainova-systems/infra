@@ -157,7 +157,7 @@ account, then re-apply. The role never deletes account files.
 | `dev_workstation_dotnet_download_url` | official build URL | `{version}` is substituted |
 | `dev_workstation_dotnet_tools` | `[]` | `{name, version}` per-account global tools; merged by name with an account's `dotnet_tools` |
 | `dev_workstation_node_major` | `26` | NodeSource channel |
-| `dev_workstation_node_package_version` | `26.13.0-1nodesource1` | Exact package |
+| `dev_workstation_node_package_version` | `26.14.0-1nodesource1` | Exact package |
 | `dev_workstation_node_key_url`, `_key_fingerprints` | NodeSource key | Accepted primary-key fingerprints |
 | `dev_workstation_corepack_version` | `0.36.0` | Exact Corepack |
 | `dev_workstation_pnpm_fallback_version` | `9.15.9` | pnpm for repositories without `packageManager` |
