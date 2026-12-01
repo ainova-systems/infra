@@ -47,10 +47,13 @@
     owner: root
     group: root
     mode: "0644"
+  # The pin names the pinned version, never the origin: a package-specific pin outranks the version the apt module
+  # requests, so an origin pin made apt choose the newest release and the pinned one stopped installing once a newer
+  # one was published.
   loop:
     - dest: "/etc/apt/sources.list.d/{{ dev_workstation_source.name }}.list"
       content: "{{ dev_workstation_source.source }}\n"
     - dest: "/etc/apt/preferences.d/{{ dev_workstation_source.name }}"
-      content: "Package: {{ dev_workstation_source.pin_package }}\nPin: origin {{ dev_workstation_source.pin_origin }}\nPin-Priority: 1001\n"
+      content: "Package: {{ dev_workstation_source.pin_package }}\nPin: version {{ dev_workstation_source.pin_version }}\nPin-Priority: 1001\n"
   loop_control:
     label: "{{ item.dest }}"

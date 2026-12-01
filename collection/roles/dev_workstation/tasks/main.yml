@@ -118,14 +118,14 @@
       fingerprints: "{{ dev_workstation_node_key_fingerprints }}"
       source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.asc] {{ dev_workstation_node_repo_url }} nodistro main"
       pin_package: nodejs
-      pin_origin: deb.nodesource.com
+      pin_version: "{{ dev_workstation_node_package_version }}"
     - name: github-cli
       key_url: "{{ dev_workstation_gh_key_url }}"
       key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg
       fingerprints: "{{ dev_workstation_gh_key_fingerprints }}"
       source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] {{ dev_workstation_gh_repo_url }} stable main"
       pin_package: gh
-      pin_origin: cli.github.com
+      pin_version: "{{ dev_workstation_gh_version }}"
   loop_control:
     loop_var: dev_workstation_source
     label: "{{ dev_workstation_source.name }}"
