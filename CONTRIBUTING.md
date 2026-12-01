@@ -56,6 +56,12 @@ address, organization, service, provider or topology stays in the project.
 
 ## Workflow
 
+Before an agent session starts in a checkout, a clone or a `git worktree` alike, render the agent context there:
+install the Intelligence CLI at the `engine_version` that `intelligence.lock` pins
+(`npm install -g @ainova-systems/intelligence@<version>`), then run `intelligence sync`. Git tracks only
+`.claude/settings.json` of that output, so until the sync a Claude Code session loads none of this repository's rules
+and the push guard its hook runs is missing: the hook fails without blocking, and a push to `main` goes unchecked.
+
 1. Branch from `main`.
 2. Make the change; run `bash scripts/verify.sh` (or the parts it touches: `cli`, `packs`, `collection`).
 3. Update `CHANGELOG.md` under `[Unreleased]` in the same change.
@@ -64,10 +70,12 @@ address, organization, service, provider or topology stays in the project.
 
 ## Releases
 
-Cut by the maintainer from `main`, one tag `vX.Y.Z` for the CLI, the collection and the packs
-([decision 0001](decisions/0001-one-repository-one-version.md)). Set the version in `cli/package.json` and
-`collection/galaxy.yml`, promote `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` after reconciling it against
-`git log <last-tag>..HEAD`, tag annotated, push, and create the release with `gh release create vX.Y.Z --verify-tag`.
+Cut by the maintainer, one tag `vX.Y.Z` for the CLI, the collection and the packs
+([decision 0001](decisions/0001-one-repository-one-version.md)). Like every change, the release change-set lands
+through a pull request: on a `release/X.Y.Z` branch from `main`, set the version in `cli/package.json`,
+`cli/package-lock.json` and `collection/galaxy.yml`, promote `[Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` after
+reconciling it against `git log <last-tag>..HEAD`, and open the pull request. After it merges with CI green, create the
+annotated tag on its commit on `main`, push the tag, and create the release with `gh release create vX.Y.Z --verify-tag`.
 Publishing the release publishes the CLI to npm ([decision 0005](decisions/0005-publish-npm-through-trusted-publishing.md)).
 Pre-1.0, breaking changes (a renamed variable, a changed default with effect on hosts, a manifest change) bump the minor.
 
