@@ -134,13 +134,10 @@
     - name: Check the environment files of the Herdr unit of {{ agent_workstation__check_name }}
       ansible.builtin.assert:
         that:
-          - >-
-            agent_workstation_herdr_environment_files
-            | difference(agent_workstation__check_herdr_env.stdout_lines | map('split', ' ') | map('first') | list)
-            | length == 0
+          - agent_workstation__herdr_env_missing | length == 0
         fail_msg: >-
           the Herdr unit of {{ agent_workstation__check_name }} does not load
-          {{ agent_workstation_herdr_environment_files | join(', ') }}; re-apply, then restart herdr.service when no
+          {{ agent_workstation__herdr_env_missing | join(', ') }}; re-apply, then restart herdr.service when no
           agent session runs
         quiet: true
       when: agent_workstation_herdr_service

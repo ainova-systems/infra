@@ -189,8 +189,10 @@ agent_workstation_herdr_path: "%h/.local/bin:%h/.dotnet/tools:/usr/local/bin:/us
 agent_workstation_herdr_rootless_docker: true
 # Environment files the Herdr service loads, each optional: a file that does not exist is skipped. The agents Herdr
 # starts run in non-login shells, which never read /etc/profile.d, so the shared toolchain environment that
-# dev_workstation writes reaches them only through the service. Absolute paths; [] loads none.
-agent_workstation_herdr_environment_files: [/etc/dev-workstation/toolchain.env]
+# dev_workstation writes reaches them only through the service. The default follows dev_workstation_config_dir, where
+# dev_workstation writes that file. Absolute paths; [] loads none.
+agent_workstation_herdr_environment_files:
+  - "{{ dev_workstation_config_dir | default('/etc/dev-workstation') }}/toolchain.env"
 # Runtimes whose Herdr integration is installed. pinned mode: each needs its CLI enabled above; external mode:
 # each needs its CLI on the account's PATH.
 agent_workstation_herdr_integrations: [claude, codex, cursor, opencode]
