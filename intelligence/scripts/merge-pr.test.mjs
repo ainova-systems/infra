@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
-  ciVerdict, digestOf, digests, excludeBlocks, factorVerdict, globRegExp, latestReport, matchedQaLines, mergeArgs, mergeStateVerdict,
-  parseArgs, parseDigestExclude, parseReport, qaEntries, splitBody, stateVerdict, trialMergeVerdict,
+  baseSync, ciVerdict, digestOf, digests, excludeBlocks, factorVerdict, globRegExp, latestReport, matchedQaLines, mergeArgs, mergeStateVerdict,
+  parseArgs, parseDigestExclude, parseReport, qaEntries, splitBody, stateVerdict, trialMergeVerdict, worktreeHolding,
 } from './merge-pr.mjs';
 import { Stop } from './lib.mjs';
 import { sandbox } from './test-support.mjs';
@@ -182,6 +184,47 @@ test('mergeArgs follows profile merge_method and keeps the forge to the guarded 
   assert.deepEqual(mergeArgs({ ...base, method: 'merge', deleteRemote: true }).slice(3), ['--merge', '--subject', 'Added guarded scripts (#12)', '--body', '', '--match-head-commit', HEAD, '--delete-branch']);
   assert.deepEqual(mergeArgs({ ...base, method: 'rebase' }), ['pr', 'merge', '12', '--rebase', '--match-head-commit', HEAD]);
   assert.throws(() => mergeArgs({ ...base, method: 'fast-forward' }), /merge_method/);
+});
+
+test('worktreeHolding finds the worktree that has a branch checked out', () => {
+  const porcelain = [
+    'worktree /repo', 'HEAD 1111111111111111111111111111111111111111', 'branch refs/heads/main', '',
+    'worktree /repo/.wt/task', 'HEAD 2222222222222222222222222222222222222222', 'branch refs/heads/feature/main-fix', '',
+    'worktree /repo/.wt/slot', 'HEAD 3333333333333333333333333333333333333333', 'detached', '',
+  ].join('\r\n');
+  assert.equal(worktreeHolding(porcelain, 'main'), '/repo');
+  assert.equal(worktreeHolding(porcelain, 'feature/main-fix'), '/repo/.wt/task');
+  assert.equal(worktreeHolding(porcelain, 'develop'), null);
+  assert.equal(worktreeHolding('worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/feature/x\n', 'main'), null);
+});
+
+test('baseSync detaches at the remote base where another worktree holds the base', () => {
+  assert.deepEqual(baseSync('main', false), [['switch', 'main'], ['pull', '--ff-only'], ['fetch', '--prune']]);
+  assert.deepEqual(baseSync('main', true), [['fetch', '--prune'], ['switch', '--detach', 'refs/remotes/origin/main']]);
+
+  const s = sandbox();
+  try {
+    const task = join(s.dir, 'task');
+    s.git('worktree', 'add', '-b', 'feature/probe', task);
+    // The merge lands on the remote from elsewhere, as the forge's merge does.
+    const forge = join(s.dir, 'forge');
+    s.git('clone', '-q', join(s.dir, 'remote.git'), forge);
+    writeFileSync(join(forge, 'a.txt'), 'merged\n');
+    s.git('-C', forge, 'commit', '-qam', 'Merged on the base');
+    s.git('-C', forge, 'push', '-q', 'origin', 'main');
+    const merged = s.git('-C', forge, 'rev-parse', 'HEAD');
+    const inTask = (...args) => s.git('-C', task, ...args);
+
+    assert.notEqual(worktreeHolding(inTask('worktree', 'list', '--porcelain'), 'main'), null);
+    assert.throws(() => inTask('switch', 'main'), /already (used|checked out)/);
+    for (const step of baseSync('main', true)) inTask(...step);
+    assert.equal(inTask('rev-parse', 'HEAD'), merged);
+    assert.equal(inTask('branch', '--show-current'), '');
+    inTask('branch', '-D', 'feature/probe');
+    assert.equal(s.git('branch', '--show-current'), 'main');
+  } finally {
+    s.cleanup();
+  }
 });
 
 test('the local guards refuse in order and nothing after the first failure runs', () => {

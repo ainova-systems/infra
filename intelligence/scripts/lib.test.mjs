@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Stop, commandWords, enabled, list, loadProfile, parseProfile, plain, protectedBranches, runGuards, stripComment } from './lib.mjs';
+import { Stop, commandWords, enabled, list, loadProfile, parseProfile, plain, protectedBranches, runGuards, stripComment, toolOrNull } from './lib.mjs';
+import { sandbox } from './test-support.mjs';
 
 test('parseProfile reads key: value lines, drops trailing comments and lets a later line win', () => {
   const values = parseProfile([
@@ -44,7 +45,7 @@ test('loadProfile prefers the project profile and detects the branches without o
   const dir = mkdtempSync(join(tmpdir(), 'profile-'));
   try {
     const refs = { 'symbolic-ref -q refs/remotes/origin/HEAD': 'refs/remotes/origin/trunk', 'rev-parse --verify -q refs/remotes/origin/develop': 'abc' };
-    const gitOut = (args) => refs[args.join(' ')] ?? null;
+    const gitOut = (...args) => refs[args.join(' ')] ?? null;
     const detected = loadProfile(dir, gitOut);
     assert.equal(detected.file, null);
     assert.equal(detected.values.default_branch, 'trunk');
@@ -61,6 +62,21 @@ test('loadProfile prefers the project profile and detects the branches without o
     assert.equal(read.values.pr_success_factors, 'ai:verified, ai:reviewed');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadProfile detects the branches through git itself without a profile', () => {
+  const s = sandbox();
+  try {
+    s.git('push', 'origin', 'main:trunk', 'main:develop');
+    s.git('remote', 'set-head', 'origin', 'trunk');
+    const detected = loadProfile(s.work, toolOrNull('git', s.work));
+    assert.equal(detected.file, null);
+    assert.equal(detected.values.default_branch, 'trunk');
+    assert.equal(detected.values.integration_branch, 'develop');
+    assert.deepEqual([...protectedBranches(detected.values)].sort(), ['develop', 'main', 'trunk']);
+  } finally {
+    s.cleanup();
   }
 });
 

@@ -16,9 +16,10 @@
 //
 // Then: `gh pr merge` per profile `merge_method` with the subject `<title> (#<n>)`, an empty body and
 // `--match-head-commit`, `--delete-branch` only under profile `delete_remote_branch`; it confirms
-// the state MERGED, switches to the base, `pull --ff-only`, `fetch --prune`, confirms the merge
-// commit is on the base, deletes the local branch under profile `delete_local_branch`, and runs
-// profile `post_merge`. `--dry-run` runs every guard and prints the merge it would make.
+// the state MERGED, switches to the base, `pull --ff-only`, `fetch --prune` - or, where another
+// worktree has the base checked out, `fetch --prune` and detaches at the base's remote head -
+// confirms the merge commit is there, deletes the local branch under profile `delete_local_branch`,
+// and runs profile `post_merge`. `--dry-run` runs every guard and prints the merge it would make.
 //
 // Exit codes: 0 merged (or, with --dry-run, would merge); 1 refused or stopped, with the reason.
 
@@ -286,6 +287,25 @@ export function mergeArgs({ pr, method, title, head, deleteRemote }) {
   return args;
 }
 
+// The worktree that has `branch` checked out, from `git worktree list --porcelain`, or null.
+export function worktreeHolding(porcelain, branch) {
+  for (const block of porcelain.split(/\r?\n\s*\r?\n/)) {
+    const lines = block.split(/\r?\n/);
+    if (lines.includes(`branch refs/heads/${branch}`)) return lines.find((l) => l.startsWith('worktree '))?.slice('worktree '.length) ?? '';
+  }
+  return null;
+}
+
+// The git steps that bring this checkout onto the merged base. Git lets one worktree hold a branch,
+// so where another worktree holds the base - the main checkout, while the task ran in a linked
+// worktree - that one keeps it, and this one waits detached at the base's remote head, as
+// `git-to-base` leaves a linked worktree.
+export function baseSync(base, heldElsewhere) {
+  return heldElsewhere
+    ? [['fetch', '--prune'], ['switch', '--detach', `refs/remotes/origin/${base}`]]
+    : [['switch', base], ['pull', '--ff-only'], ['fetch', '--prune']];
+}
+
 const quoteArg = (a) => (a === '' || /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
 
 const THREADS = 'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }';
@@ -439,8 +459,11 @@ function mergePr(argv) {
   const postMerge = plain(profile.post_merge);
   // Checked before the merge, so a post_merge the script cannot run never strands a merged pull request.
   const postWords = postMerge && postMerge !== 'none' ? commandWords(postMerge) : null;
+  const held = worktreeHolding(ctx.git('worktree', 'list', '--porcelain'), base) !== null;
+  const sync = baseSync(base, held);
+  const onBase = held ? `HEAD detached at origin/${base} (${base} is checked out in another worktree, which keeps it)` : base;
   if (args.dryRun) {
-    console.log(`dry run: would run gh ${ghArgs.map(quoteArg).join(' ')}, then switch to ${base}, pull --ff-only, fetch --prune`
+    console.log(`dry run: would run gh ${ghArgs.map(quoteArg).join(' ')}, then ${sync.map((s) => `git ${s.join(' ')}`).join(', ')}`
       + `${enabled(profile.delete_local_branch) ? `, delete ${ctx.branch}` : ''}${postWords ? `, run \`${postMerge}\`` : ''}; nothing merged`);
     return 0;
   }
@@ -463,13 +486,11 @@ function mergePr(argv) {
       throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but ${what} failed: ${err.message}`);
     }
   };
-  after(`switching to ${base}`, () => git('switch', base));
-  after('pull --ff-only', () => git('pull', '--ff-only'));
-  after('fetch --prune', () => git('fetch', '--prune'));
+  for (const step of sync) after(`git ${step.join(' ')}`, () => git(...step));
   if (run('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: root, allowFail: true }).code !== 0) {
-    throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but ${base} does not contain it after the pull; the local branch is kept`);
+    throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but ${onBase} does not contain it after the sync; the local branch is kept`);
   }
-  done(`${base} at ${short(git('rev-parse', 'HEAD'))} contains ${short(sha)}`);
+  done(`${onBase} at ${short(git('rev-parse', 'HEAD'))} contains ${short(sha)}`);
   if (enabled(profile.delete_local_branch) && gitOr('rev-parse', '--verify', '-q', `refs/heads/${ctx.branch}`)) {
     // A squash or rebase merge rewrites the commits, so only the confirmed MERGED state makes -D safe.
     after(`deleting ${ctx.branch}`, () => git('branch', method === 'merge' ? '-d' : '-D', ctx.branch));
@@ -480,8 +501,8 @@ function mergePr(argv) {
     done(`ran post_merge \`${postMerge}\``);
   }
   const dirty = git('status', '--porcelain');
-  if (dirty) throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but ${base} is not clean afterwards: ${dirty.split('\n').slice(0, 3).join(', ')}`);
-  done(`${base} is clean${ctx.waived.length ? `; waived by --skip-factors: ${ctx.waived.join('; ')}` : ''}`);
+  if (dirty) throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but the checkout is not clean afterwards: ${dirty.split('\n').slice(0, 3).join(', ')}`);
+  done(`the checkout is clean${ctx.waived.length ? `; waived by --skip-factors: ${ctx.waived.join('; ')}` : ''}`);
   return 0;
 }
 

@@ -66,16 +66,17 @@ export const enabled = (value) => /^(true|yes|on|1)$/i.test(plain(value));
 
 // The profile in the repository at `root`, over the schema defaults. Without a profile file - or
 // with `auto` for a branch - the default branch is the one `refs/remotes/origin/HEAD` names and an
-// existing `origin/develop` is the integration branch, as `git-workflow` detects them.
+// existing `origin/develop` is the integration branch, as `git-workflow` detects them. `gitOut` takes
+// git's arguments one by one and returns its output, or null when git failed (`toolOrNull`).
 export function loadProfile(root, gitOut) {
   const rel = PROFILE_FILES.find((file) => existsSync(join(root, file))) ?? null;
   const values = { ...DEFAULTS, ...(rel ? parseProfile(readFileSync(join(root, rel), 'utf8')) : {}) };
   if (!rel || plain(values.default_branch) === 'auto') {
-    const head = gitOut(['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+    const head = gitOut('symbolic-ref', '-q', 'refs/remotes/origin/HEAD');
     values.default_branch = head?.startsWith('refs/remotes/origin/') ? head.slice('refs/remotes/origin/'.length) : DEFAULTS.default_branch;
   }
   if (!rel || plain(values.integration_branch) === 'auto') {
-    values.integration_branch = gitOut(['rev-parse', '--verify', '-q', 'refs/remotes/origin/develop']) ? 'develop' : 'none';
+    values.integration_branch = gitOut('rev-parse', '--verify', '-q', 'refs/remotes/origin/develop') ? 'develop' : 'none';
   }
   return { file: rel, values };
 }
