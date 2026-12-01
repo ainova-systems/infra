@@ -11,6 +11,9 @@ Environment=PATH={{ agent_workstation_herdr_path }}
 Environment=DOCKER_HOST=unix://%t/docker.sock
 {% endif %}
 Environment=TERM=xterm-256color
+{% for file in agent_workstation_herdr_environment_files %}
+EnvironmentFile=-{{ file }}
+{% endfor %}
 UMask=0077
 ExecStart=%h/.local/bin/herdr server
 Restart=on-failure
