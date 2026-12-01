@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `operator_runtime` role: the Operator runtime as the systemd user service `operator@<project>` of a coding account, with its environment file (manifest, host, `PATH`) and lingering, so a host's provisioning includes the service that runs a project's agent pipeline. The CLI stays in the account's `~/.local`, installed and upgraded by the account itself, or kept on an npm dist-tag by a user timer that never downgrades a newer local build.
 - `tailscale` role: the Tailscale client from the vendor's signed repository at a pinned version, with SSH and declared ports allowed on the tailnet interface only, so a host is reached from anywhere through the tailnet while its other networks can be treated as public. The client's netfilter mode is kept off, so `ufw` decides every port the tailnet reaches. The owner joins each host with `sudo tailscale up --netfilter-mode=off`; the check fails while the host advertises a route or an exit node.
 
 ### Changed
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `container_engine`: the repository signing key file is trusted only when it holds the pinned key alone; a file with a further primary key after the pinned one is refused, where apt would have trusted that key too.
 - `agent_workstation`: the Herdr service loads `dev_workstation`'s toolchain environment (`agent_workstation_herdr_environment_files`), so the agents it starts get `DOTNET_ROOT` and `dev_workstation_environment` like a login shell does; a running console picks it up at its next restart, and the check fails while the loaded unit lacks a listed file.
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
+- `dev_workstation`: a pinned Node.js version installs again after NodeSource publishes a newer release: the apt preference names the pinned version instead of the repository, whose package-specific pin outranked the version the apt module requests. GitHub CLI is pinned by version the same way, which selects its pin only while its repository still serves it. Node.js is pinned to 26.14.0.
 - `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 - `collection/scripts/validate.sh` passes in the control container, whose image already holds the pinned collections, instead of failing to resolve them on a fresh checkout.
 

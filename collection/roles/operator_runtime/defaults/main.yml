@@ -1,0 +1,36 @@
+---
+# operator_runtime: the Operator runtime (@ainova-systems/operator) as the systemd user service
+# operator@<project> of a coding account. The CLI belongs to the account: installed from the npm registry or
+# from a local build and redeployed without this role, which never installs or replaces it; it only requires
+# the CLI on the service PATH.
+
+# One entry per service instance. Required.
+#   account   existing unprivileged account (dev_workstation) that runs the service
+#   project   instance name: operator@<project>.service reads ~/.config/operator/<project>.env
+#   manifest  absolute path of the project's operator.yaml
+#   host      optional OPERATOR_HOST: the host its workspaces name in the manifest; omitted, the runtime uses
+#             the machine's host name
+#   env_file  optional absolute path of a secrets file the runtime reads (OPERATOR_ENV_FILE); the role writes
+#             only the path, never the file
+operator_runtime_instances: []
+
+# The service PATH, in order: the operator CLI and every CLI a run calls must resolve on it. An entry starting
+# with "~/" is under the account's home.
+operator_runtime_path: ["~/.local/bin", "~/.dotnet/tools", /usr/local/bin, /usr/bin, /bin]
+
+# Who keeps the CLI current. Either way the CLI lives in the account's ~/.local, so the account (an agent
+# working in it included) can install or upgrade it without sudo.
+#   manual   the account installs and upgrades it (`npm install --global --prefix ~/.local <package or build>`),
+#            then restarts its services; the role only requires it on the service PATH
+#   channel  a user timer per account installs the npm dist-tag update_channel every update_interval_hours (a
+#            divisor of 24) when that release is newer than the installed CLI, then restarts the account's
+#            instances. It never downgrades: a newer or equal local build stays. The first apply installs the
+#            channel's release when the account has no CLI yet. The tag must name an X.Y.Z release: a tag on a
+#            prerelease (-rc.N) fails the update run, and an installed prerelease counts as its release.
+operator_runtime_update_mode: manual
+operator_runtime_package: "@ainova-systems/operator"
+operator_runtime_update_channel: latest
+operator_runtime_update_interval_hours: 4
+operator_runtime_update_randomized_delay: 1h
+# Root-owned updater the timers run as each account.
+operator_runtime_update_command: /usr/local/libexec/operator-runtime-update

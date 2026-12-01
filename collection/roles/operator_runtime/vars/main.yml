@@ -1,0 +1,15 @@
+---
+# Derived values, not inputs: set operator_runtime_* variables from defaults/main.yml instead.
+
+operator_runtime__project_pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'
+operator_runtime__host_pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
+operator_runtime__path_pattern: '^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+operator_runtime__path_entry_pattern: '^(~/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|/[A-Za-z0-9._/-]*)$'
+operator_runtime__instance_keys: [account, project, manifest, host, env_file]
+
+# The distinct accounts, in the order the instances name them.
+operator_runtime__accounts: "{{ operator_runtime_instances | map(attribute='account') | unique | list }}"
+
+operator_runtime__update_unit: operator-runtime-update
+operator_runtime__on_calendar: >-
+  *-*-* {% for hour in range(0, 24, operator_runtime_update_interval_hours | int) %}{{ '%02d' % hour }}{{ ',' if not loop.last else '' }}{% endfor %}:00:00

@@ -1,0 +1,56 @@
+---
+# Read-only. Every probe uses platform tools and runs in --check too; one assert at the end lists every failed
+# control and fails the host.
+
+- name: Validate host and inputs
+  ansible.builtin.include_tasks: assert.yml
+
+- name: Start the findings
+  ansible.builtin.set_fact:
+    operator_runtime__check_failures: []
+    operator_runtime__check_versions: []
+
+- name: Check the CLI updater
+  when: operator_runtime_update_mode == 'channel'
+  block:
+    - name: Read the updater
+      ansible.builtin.stat:
+        path: "{{ operator_runtime_update_command }}"
+        follow: false
+        get_checksum: false
+      register: operator_runtime__updater_stat
+
+    - name: Read the updater content
+      ansible.builtin.command:
+        argv: [cat, --, "{{ operator_runtime_update_command }}"]
+      register: operator_runtime__updater
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Record updater findings
+      ansible.builtin.set_fact:
+        operator_runtime__check_failures: >-
+          {{ operator_runtime__check_failures
+             + ([] if (operator_runtime__updater_stat.stat.isreg | default(false)) and not operator_runtime__updater_stat.stat.islnk
+                     and operator_runtime__updater_stat.stat.uid == 0 and operator_runtime__updater_stat.stat.mode == '0755'
+                   else [operator_runtime_update_command ~ ' missing or not a root-owned 0755 file'])
+             + ([] if operator_runtime__updater.rc == 0
+                     and (operator_runtime__updater.stdout | trim) == (lookup('ansible.builtin.template', 'operator-runtime-update.sh.j2') | trim)
+                   else [operator_runtime_update_command ~ ' differs from the role']) }}
+
+- name: Check each account
+  ansible.builtin.include_tasks: check-account.yml
+  loop: "{{ operator_runtime__accounts }}"
+  loop_control:
+    loop_var: operator_runtime__account
+
+- name: Assert operator_runtime controls
+  ansible.builtin.assert:
+    that:
+      - operator_runtime__check_failures | length == 0
+    fail_msg: "operator_runtime FAILED: {{ operator_runtime__check_failures | join('; ') }}"
+    success_msg: >-
+      operator_runtime OK: {{ operator_runtime__check_versions | join(', ') }}; CLI updates {{ operator_runtime_update_mode }}
+      {{- (' (' ~ operator_runtime_package ~ '@' ~ operator_runtime_update_channel ~ ', every '
+            ~ operator_runtime_update_interval_hours ~ ' h)') if operator_runtime_update_mode == 'channel' else '' }}
