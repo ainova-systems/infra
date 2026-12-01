@@ -15,6 +15,19 @@ tailscale__source_line: >-
 tailscale__allow: >-
   {{ [{'port': host_base_ssh_port | default(22), 'proto': 'tcp'}] + tailscale_firewall_allow }}
 
+# Declared allows that `ufw status verbose` does not list as allowed inbound on the tailnet interface, as port/proto.
+# Plain `ufw status` prints an inbound allow as `ALLOW`, without its direction, so the check reads the verbose form.
+tailscale__allow_missing: >-
+  {%- set out = [] -%}
+  {%- for rule in tailscale__allow -%}
+  {%-   if not (tailscale__ufw.stdout_lines | default([])
+                | select('match', '^' ~ rule.port ~ '/' ~ rule.proto ~ ' on ' ~ tailscale_interface ~ '\s+ALLOW IN\s')
+                | list) -%}
+  {%-     set _ = out.append(rule.port ~ '/' ~ rule.proto) -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ out }}
+
 # Routes the host advertises to the tailnet, from `tailscale debug prefs`; an exit node advertises 0.0.0.0/0 and ::/0.
 tailscale__advertised: >-
   {{ ((tailscale__prefs.stdout | default('{}', true) | from_json).AdvertiseRoutes | default([], true)) }}

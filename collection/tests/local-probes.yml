@@ -819,6 +819,24 @@
           - >-
             tailscale__allow == [{'port': 22, 'proto': 'tcp'}, {'port': 3389, 'proto': 'tcp'}]
 
+    - name: Assert an allow counts only as an inbound rule on the tailnet interface in the verbose firewall status
+      vars:
+        tailscale_firewall_allow: [{port: 3389, proto: tcp}, {port: 5900, proto: tcp}]
+        tailscale__ufw:
+          stdout_lines:
+            - 'Status: active'
+            - 'Default: deny (incoming), allow (outgoing), deny (routed)'
+            - 'To                         Action      From'
+            - '--                         ------      ----'
+            - '22/tcp on tailscale0       ALLOW IN    Anywhere'
+            - '3389/tcp on eth0           ALLOW IN    Anywhere'
+            - '5900/tcp on tailscale0     ALLOW       Anywhere'
+            - '22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)'
+      ansible.builtin.assert:
+        that:
+          - tailscale__allow_missing == ['3389/tcp', '5900/tcp']
+        fail_msg: "missing {{ tailscale__allow_missing }}"
+
     - name: Assert the package source names the release and the pinned keyring
       vars:
         ansible_facts: {distribution_release: resolute}
