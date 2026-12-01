@@ -7,12 +7,20 @@
   },
   "permissions": {
     "allow": [
-      "Bash(node .claude/skills/*/scripts/*)"
+      "Bash(node .claude/skills/*/scripts/*)",
+      "Bash(node intelligence/scripts/commit-push.mjs *)",
+      "Bash(node intelligence/scripts/merge-pr.mjs *)",
+      "Bash(node intelligence/scripts/release.mjs *)",
+      "PowerShell(node intelligence/scripts/commit-push.mjs *)",
+      "PowerShell(node intelligence/scripts/merge-pr.mjs *)",
+      "PowerShell(node intelligence/scripts/release.mjs *)"
     ],
     "ask": [
       "Bash(gh pr merge:*)",
       "Bash(gh release create:*)",
-      "Bash(git push origin v*)"
+      "Bash(git push origin v*)",
+      "Bash(node intelligence/scripts/merge-pr.mjs *--skip-factors*)",
+      "PowerShell(node intelligence/scripts/merge-pr.mjs *--skip-factors*)"
     ],
     "deny": [
       "Bash(git push *--force*)",

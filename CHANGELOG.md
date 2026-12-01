@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow by name without a permission prompt; waiving a success factor with `--skip-factors` still prompts.
 - `infra trust <host>` no longer needs a fingerprint: it records the key the host presents and prints its fingerprint, writes nothing for an unchanged key, and replaces a changed key with a warning naming the old and the new fingerprint; `infra trust <host> SHA256:<fingerprint>` still refuses any other key.
 
 ### Fixed
