@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow by name without a permission prompt; waiving a success factor with `--skip-factors` still prompts.
+
 ### Fixed
 
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.

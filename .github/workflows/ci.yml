@@ -1,8 +1,8 @@
 name: ci
 
 # The repository's gates, the same commands a contributor runs (scripts/verify.sh): the CLI's typecheck,
-# tests and packed-tarball smoke, the runner's shellcheck, the packs' structure, and the collection's
-# validation with its pinned toolchain.
+# tests and packed-tarball smoke, the runner's shellcheck, the packs' structure, the guarded action scripts'
+# tests, and the collection's validation with its pinned toolchain.
 
 on:
   push:
@@ -43,6 +43,17 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/validate-packs.sh
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash scripts/verify.sh scripts
 
   collection:
     runs-on: ubuntu-latest

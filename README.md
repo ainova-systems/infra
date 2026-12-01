@@ -49,7 +49,7 @@ the code of `plan`, `apply` and manifest edits is the installed CLI's, so a fix 
 ## Develop
 
 ```bash
-bash scripts/verify.sh     # every gate: CLI typecheck, tests and pack smoke; packs; collection
+bash scripts/verify.sh     # every gate: packs; the guarded scripts' tests; CLI typecheck, tests and pack smoke; collection
 ```
 
 `INFRA_SOURCE_DIR=<this checkout> infra check <host>` runs a project against a local checkout instead of its lock.
