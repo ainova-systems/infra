@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
-- `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and 2.102.0 no longer installs on a fresh host.
+- `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 
 ## [0.5.4] - 2026-12-01
 
