@@ -29,13 +29,27 @@
     follow: false
   register: compose_host__authorized_keys_stat
 
+# The file is read as the account, so a link there never makes root read the file it names, only when it is a
+# regular file, and bounded, so a FIFO swapped in after the stat cannot stall the check.
 - name: Read the deploy account's authorized key lines
   ansible.builtin.command:
-    argv: [cat, --, "{{ compose_host_deploy_home }}/.ssh/authorized_keys"]
+    argv:
+      - runuser
+      - -u
+      - "{{ compose_host_deploy_user }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ compose_host_deploy_home }}/.ssh/authorized_keys"
   register: compose_host__authorized_keys
   changed_when: false
+  failed_when: false
   check_mode: false
-  when: compose_host__authorized_keys_stat.stat.exists
+  when: compose_host__authorized_keys_stat.stat.isreg | default(false)
 
 - name: Assert password login is locked and keys match the declaration
   ansible.builtin.assert:
@@ -47,6 +61,7 @@
             and compose_host__authorized_keys_stat.stat.isreg
             and compose_host__authorized_keys_stat.stat.pw_name == compose_host_deploy_user
             and compose_host__authorized_keys_stat.stat.mode == '0600'
+            and compose_host__authorized_keys.rc == 0
             and (compose_host__authorized_keys.stdout_lines | select | list | sort) == (compose_host_deploy_keys | sort))
     fail_msg: >-
       {{ compose_host_deploy_user }} has a usable password, or its authorized_keys differs from compose_host_deploy_keys

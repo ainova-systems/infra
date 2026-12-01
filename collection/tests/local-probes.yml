@@ -755,6 +755,42 @@
             state: absent
           when: local_probes_render.path is defined
 
+# runuser needs root, so the read itself cannot run on the control node; the check's tasks are read instead.
+- name: Read the compose_host deploy account's files as the account
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    # A link in the deploy account's home must never make the root-run check read the file it names, and a FIFO
+    # there must not stall it.
+    - name: Assert the compose_host check reads the deploy home as the account, bounded, and only a regular file
+      vars:
+        local_probes_compose_check: "{{ lookup('ansible.builtin.file', '../roles/compose_host/tasks/check.yml') | from_yaml }}"
+        local_probes_compose_findings: >-
+          {%- set ns = namespace(reads=0) -%}
+          {%- for task in local_probes_compose_check -%}
+          {%-   set argv = task.get('ansible.builtin.command', {}).get('argv', []) -%}
+          {%-   if 'compose_host_deploy_home' in (argv | join(' ')) -%}
+          {%-     set ns.reads = ns.reads + 1 -%}
+          {%-     if not (argv[:2] == ['runuser', '-u'] and 'compose_host_deploy_user' in argv[2] and argv[3:5] == ['--', 'timeout']
+                          and argv[6:8] == ['head', '-c']) -%}
+          {{ task.name }} reads as root or unbounded;
+          {%-     endif -%}
+          {%-     if 'stat.isreg' not in ([task.get('when', '')] | flatten | join(' ')) -%}
+          {{ task.name }} reads what is not a regular file;
+          {%-     endif -%}
+          {%-   endif -%}
+          {%-   if 'compose_host__authorized_keys.stdout_lines' in (task.get('ansible.builtin.assert', {}).get('that', []) | join(' '))
+                  and 'compose_host__authorized_keys.rc == 0' not in (task.get('ansible.builtin.assert', {}).get('that', []) | join(' ')) -%}
+          {{ task.name }} accepts a failed read;
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ '' if ns.reads > 0 else 'no read of the deploy home found;' }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_compose_findings | default('', true) | trim | length == 0
+        fail_msg: "{{ local_probes_compose_findings }}"
+
 - name: Derive the admin accounts, their SSH access and the sudo grant
   hosts: localhost
   connection: local

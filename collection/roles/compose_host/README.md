@@ -59,3 +59,6 @@ it off when the pipeline deploys through a runner that already holds the socket.
 
 `tasks_from: check` asserts the account (home, shell, locked password), the exact key set, no privilege beyond the
 declaration, the stack root and every stack directory, private directory and env file with the modes above.
+`authorized_keys` is read as the deploy account, only when it is a regular file, for at most ten seconds and
+64 KiB: a link there fails the check without root reading the file it names, and a FIFO fails it instead of
+stalling it.
