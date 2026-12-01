@@ -9,3 +9,4 @@ Numbered records of the choices this repository rests on. A record is never dele
 | [0003](0003-operator-env-holds-connection-values-only.md) | The operator env file holds connection values only | accepted |
 | [0004](0004-node-cli-with-a-linux-runner.md) | A Node.js CLI with a Linux runner, WSL on Windows | accepted |
 | [0005](0005-publish-npm-through-trusted-publishing.md) | Publish npm through trusted publishing | accepted |
+| [0006](0006-host-keys-trust-on-first-use-with-change-warning.md) | Host keys: trust on first use, with a warning when a key changes | accepted |

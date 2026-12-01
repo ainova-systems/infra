@@ -1,9 +1,31 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const COMMIT = 'a'.repeat(40);
+
+/**
+ * A known_hosts line for a fresh key, as ssh-keyscan prints it: `<name> ssh-ed25519 <base64 blob>`, or with `ecdsa`
+ * `<name> ecdsa-sha2-nistp256 <base64 blob>`, the other type a host's earlier ssh may have recorded.
+ */
+export function hostKeyLine(name: string, type: 'ed25519' | 'ecdsa' = 'ed25519'): string {
+  const field = (bytes: Buffer): Buffer => Buffer.concat([Buffer.from([0, 0, 0, bytes.length]), bytes]);
+  const blob = (parts: Buffer[]): string => Buffer.concat(parts.map(field)).toString('base64');
+  if (type === 'ecdsa') {
+    const point = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'der', type: 'spki' }).subarray(-65);
+    return `${name} ecdsa-sha2-nistp256 ${blob([Buffer.from('ecdsa-sha2-nistp256'), Buffer.from('nistp256'), point])}`;
+  }
+  const raw = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  return `${name} ssh-ed25519 ${blob([Buffer.from('ssh-ed25519'), raw])}`;
+}
+
+/** A host name as HashKnownHosts writes it: |1|<salt>|<HMAC-SHA1 of the name>. */
+export function hashedName(name: string): string {
+  const salt = randomBytes(20);
+  return `|1|${salt.toString('base64')}|${createHmac('sha1', salt).update(name).digest('base64')}`;
+}
 
 export const MANIFEST_TEXT = `contract: 1
 project: demo
