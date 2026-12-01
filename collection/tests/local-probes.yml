@@ -755,48 +755,77 @@
             state: absent
           when: local_probes_render.path is defined
 
-# runuser needs root, so the read itself cannot run on the control node; the check's tasks are read instead.
-- name: Read the compose_host deploy account's files as the account
+# runuser needs root, so the reads themselves cannot run on the control node; the checks' tasks are read instead.
+- name: Read an account's authorized keys as the account in every role check
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    # A link in the deploy account's home must never make the root-run check read the file it names, a FIFO there
-    # must not stall it, and a key beyond the bytes read must not pass unseen.
-    - name: Assert the compose_host check reads the deploy home as the account, bounded, and only a regular file
+    # A link in an account's home must never make the root-run check read the file it names, a FIFO there must not
+    # stall it, and a key beyond the bytes read must not pass unseen. A read runs as the account through runuser or
+    # inside a block that becomes the account; an assert (its conditions or its variables) caps the file's size at
+    # the bytes read and requires the read to succeed.
+    - name: Assert each check reads authorized_keys as the account, bounded, and only a regular file
       vars:
-        local_probes_compose_check: "{{ lookup('ansible.builtin.file', '../roles/compose_host/tasks/check.yml') | from_yaml }}"
-        local_probes_compose_findings: >-
-          {%- set ns = namespace(reads=0, limit='none') -%}
-          {%- for task in local_probes_compose_check -%}
-          {%-   set argv = task.get('ansible.builtin.command', {}).get('argv', []) -%}
-          {%-   if 'compose_host_deploy_home' in (argv | join(' ')) -%}
+        local_probes_key_tasks: "{{ lookup('ansible.builtin.file', '../roles/' ~ item.file) | from_yaml }}"
+        local_probes_key_findings: >-
+          {%- set ns = namespace(flat=[], reads=0, limit='none', asserted='') -%}
+          {%- for t1 in local_probes_key_tasks -%}
+          {%-   set as1 = t1.get('become_user', '') -%}
+          {%-   set ns.flat = ns.flat + [[t1, as1]] -%}
+          {%-   for t2 in t1.get('block', []) -%}
+          {%-     set as2 = t2.get('become_user', as1) -%}
+          {%-     set ns.flat = ns.flat + [[t2, as2]] -%}
+          {%-     for t3 in t2.get('block', []) -%}
+          {%-       set ns.flat = ns.flat + [[t3, t3.get('become_user', as2)]] -%}
+          {%-     endfor -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {%- for pair in ns.flat -%}
+          {%-   set argv = pair[0].get('ansible.builtin.command', {}).get('argv', []) -%}
+          {%-   if argv is not string and '.ssh/authorized_keys' in (argv | join(' ')) -%}
           {%-     set ns.reads = ns.reads + 1 -%}
-          {%-     if argv[:2] == ['runuser', '-u'] and 'compose_host_deploy_user' in argv[2] and argv[3:5] == ['--', 'timeout']
-                     and argv[6:8] == ['head', '-c'] -%}
-          {%-       set ns.limit = argv[8] -%}
-          {%-     else -%}
-          {{ task.name }} reads as root or unbounded;
+          {%-     set runuser = argv[:2] == ['runuser', '-u'] and item.account in argv[2] and argv[3] == '--' -%}
+          {%-     set bounded = argv[4:] if runuser else argv -%}
+          {%-     if not (runuser or item.account in pair[1]) -%}
+          {{ pair[0].name }} reads as root;
           {%-     endif -%}
-          {%-     if 'stat.isreg' not in ([task.get('when', '')] | flatten | join(' ')) -%}
-          {{ task.name }} reads what is not a regular file;
+          {%-     if bounded[:1] == ['timeout'] and bounded[2:4] == ['head', '-c'] -%}
+          {%-       set ns.limit = bounded[4] -%}
+          {%-     else -%}
+          {{ pair[0].name }} reads without a time and size bound;
+          {%-     endif -%}
+          {%-     if 'stat.isreg' not in ([pair[0].get('when', '')] | flatten | join(' ')) -%}
+          {{ pair[0].name }} reads what is not a regular file;
           {%-     endif -%}
           {%-   endif -%}
-          {%-   set that = task.get('ansible.builtin.assert', {}).get('that', []) | join(' ') -%}
-          {%-   if 'compose_host__authorized_keys.stdout_lines' in that -%}
-          {%-     if 'compose_host__authorized_keys.rc == 0' not in that -%}
-          {{ task.name }} accepts a failed read;
-          {%-     endif -%}
-          {%-     if ('compose_host__authorized_keys_stat.stat.size <= ' ~ ns.limit) not in that -%}
-          {{ task.name }} accepts a file longer than the read;
-          {%-     endif -%}
+          {%-   if 'ansible.builtin.assert' in pair[0] -%}
+          {%-     set ns.asserted = ns.asserted ~ (pair[0]['ansible.builtin.assert'].get('that', []) | string)
+                                    ~ (pair[0].get('vars', {}) | string) -%}
           {%-   endif -%}
           {%- endfor -%}
-          {{ '' if ns.reads > 0 else 'no read of the deploy home found;' }}
+          {%- if ns.reads == 0 -%}no read of authorized_keys found;{%- endif -%}
+          {%- if (item.size ~ ns.limit) not in ns.asserted -%}no assert caps the file at the bytes read;{%- endif -%}
+          {%- if item.read_ok not in ns.asserted -%}no assert requires the read to succeed;{%- endif -%}
       ansible.builtin.assert:
         that:
-          - local_probes_compose_findings | default('', true) | trim | length == 0
-        fail_msg: "{{ local_probes_compose_findings }}"
+          - local_probes_key_findings | default('', true) | trim | length == 0
+        fail_msg: "{{ item.file }}: {{ local_probes_key_findings }}"
+      loop:
+        - file: compose_host/tasks/check.yml
+          account: compose_host_deploy_user
+          size: "compose_host__authorized_keys_stat.stat.size <= "
+          read_ok: compose_host__authorized_keys.rc == 0
+        - file: dev_workstation/tasks/check_account.yml
+          account: dev_workstation_account.name
+          size: "dev_workstation_ssh_paths.results[1].stat.size <= "
+          read_ok: dev_workstation_ssh_keys.rc == 0
+        - file: host_base/tasks/check.yml
+          account: item.item.item.name
+          size: "keys_stat.size > "
+          read_ok: read.rc != 0
+      loop_control:
+        label: "{{ item.file }}"
 
 - name: Derive the admin accounts, their SSH access and the sudo grant
   hosts: localhost

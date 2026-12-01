@@ -12,7 +12,7 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04 (`meta/main.yml`, asser
 | Tasks | Effect |
 |---|---|
 | `main` | Applies the baseline. Idempotent; asserts inputs and platform first. |
-| `check` | Read-only. Probes account, keys, sudoers, `sshd -T` (including TCP forwarding), `ufw status`, APT periodic settings, the time daemon, `timedatectl`, the hostname and its `/etc/hosts` line, and the extra packages (`dpkg-query`); one assert lists every failed control. |
+| `check` | Read-only. Probes account, keys, sudoers, `sshd -T` (including TCP forwarding), `ufw status`, APT periodic settings, the time daemon, `timedatectl`, the hostname and its `/etc/hosts` line, and the extra packages (`dpkg-query`); one assert lists every failed control. Each admin's `authorized_keys` is read as that admin, only when it is a regular file, for at most ten seconds and 64 KiB: a link, a FIFO or a larger file fails the check without root reading what a link names. |
 
 ## Variables
 

@@ -189,7 +189,9 @@ pins; Node.js and GitHub CLI are the pinned held packages; Corepack, the SDK set
 the pins; every shared .NET framework has its base runtime; the update timer is in the declared state; and per
 account: home mode, workspace (owned, mode, inside the home, no link), exactly the declared authorized keys,
 preflight clean, scope file current, Git identity and helper routing per scope, `dotnet`, offline `pnpm`, the
-account's .NET tools, the system Intelligence CLI and the gh wrapper resolve.
+account's .NET tools, the system Intelligence CLI and the gh wrapper resolve. `authorized_keys` is read as the
+account, only when it is a regular file, for at most ten seconds and 64 KiB: a FIFO there fails the check
+instead of stalling it, and a file larger than 64 KiB fails it too.
 
 Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) that names the NodeSource or GitHub CLI
 repository with another keyring stops the apply before any apt call and fails the check, naming the file: apt

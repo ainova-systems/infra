@@ -176,14 +176,18 @@
             - "{{ dev_workstation_home }}/.ssh/authorized_keys"
           register: dev_workstation_ssh_paths
 
+        # This block runs as the account, so a link there never makes root read the file it names; only a regular
+        # file is read. The time bound keeps a FIFO swapped in after the stat from stalling the check; the size
+        # bound is the largest file the assert accepts, so no key can sit beyond what was read.
         - name: Read the authorized keys of {{ dev_workstation_account.name }}
           ansible.builtin.command:
-            argv: [cat, --, "{{ dev_workstation_home }}/.ssh/authorized_keys"]
+            argv: [timeout, "10", head, -c, "65536", --, "{{ dev_workstation_home }}/.ssh/authorized_keys"]
             chdir: /
           register: dev_workstation_ssh_keys
           changed_when: false
           failed_when: false
           check_mode: false
+          when: dev_workstation_ssh_paths.results[1].stat.isreg | default(false)
 
         - name: Assert exactly the declared authorized keys of {{ dev_workstation_account.name }}
           ansible.builtin.assert:
@@ -195,11 +199,12 @@
               - not dev_workstation_ssh_paths.results[1].stat.islnk
               - dev_workstation_ssh_paths.results[1].stat.pw_name == dev_workstation_account.name
               - dev_workstation_ssh_paths.results[1].stat.mode == '0600'
+              - dev_workstation_ssh_paths.results[1].stat.size <= 65536
               - dev_workstation_ssh_keys.rc == 0
               - dev_workstation_ssh_keys.stdout_lines == dev_workstation_account.authorized_keys
             fail_msg: >-
-              ~/.ssh (0700) or ~/.ssh/authorized_keys (0600, owned) of {{ dev_workstation_account.name }} is missing,
-              a link, or holds other keys than declared.
+              ~/.ssh (0700) or ~/.ssh/authorized_keys (0600, owned, at most 64 KiB) of {{ dev_workstation_account.name }}
+              is missing, a link, or holds other keys than declared.
             quiet: true
 
     - name: Read toolchain access of {{ dev_workstation_account.name }}

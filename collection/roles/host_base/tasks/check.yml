@@ -15,16 +15,41 @@
   failed_when: false
   check_mode: false
 
-- name: Read the admin accounts' authorized keys
-  ansible.builtin.command:
-    argv: [cat, "{{ item.stdout.split(':')[5] }}/.ssh/authorized_keys"]
+- name: Read the admin accounts' authorized keys files
+  ansible.builtin.stat:
+    path: "{{ item.stdout.split(':')[5] }}/.ssh/authorized_keys"
+    follow: false
+    get_checksum: false
   loop: "{{ host_base__getent.results | selectattr('rc', 'equalto', 0) | list }}"
   loop_control:
     label: "{{ item.item.name }}"
+  register: host_base__keys_stat
+
+# Read as the admin, so a link there never makes root read the file it names, and only a regular file. The time
+# bound keeps a FIFO swapped in after the stat from stalling the check; the size bound is the largest file the
+# assert accepts, so no key can sit beyond what was read.
+- name: Read the admin accounts' authorized keys
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ item.item.item.name }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ item.item.stdout.split(':')[5] }}/.ssh/authorized_keys"
+  loop: "{{ host_base__keys_stat.results }}"
+  loop_control:
+    label: "{{ item.item.item.name }}"
   register: host_base__keys
   changed_when: false
   failed_when: false
   check_mode: false
+  when: item.stat.isreg | default(false)
 
 - name: Read the admin sudoers file
   ansible.builtin.command:
@@ -163,19 +188,30 @@
       host_base OK: admin {{ host_base__admin_names | join(', ') }}, key-only SSH on {{ host_base_ssh_port }}, firewall
       default deny, updates and time sync
   vars:
-    # Per admin account: missing account, missing declared key, undeclared key (exclusive), absent from AllowUsers.
+    # Per admin account: missing account, a keys file that is no regular file, larger than the read or unreadable as
+    # the account, missing declared key, undeclared key (exclusive), absent from AllowUsers.
     host_base__admin_failures: >-
       {%- set out = [] -%}
       {%- for admin in host_base__admins -%}
       {%-   set account = host_base__getent.results | selectattr('item.name', 'equalto', admin.name) | first -%}
-      {%-   set listing = host_base__keys.results | default([]) | selectattr('item.item.name', 'equalto', admin.name)
-                          | map(attribute='stdout') | first | default('') -%}
+      {%-   set keys_stat = host_base__keys_stat.results | default([]) | selectattr('item.item.name', 'equalto', admin.name)
+                            | map(attribute='stat') | first | default({}) -%}
+      {%-   set read = host_base__keys.results | default([]) | selectattr('item.item.item.name', 'equalto', admin.name)
+                       | first | default({}) -%}
+      {%-   set listing = read.stdout | default('') -%}
       {%-   set present = listing.splitlines() | select('match', '^(ssh-|ecdsa-|sk-)[^ ]+ [^ ]') | map('split', ' ')
                           | map(attribute=1) | list -%}
       {%-   set declared = admin['keys'] | map('split', ' ') | map(attribute=1) | list -%}
       {%-   if account.rc != 0 -%}
       {%-     set _ = out.append('admin account ' ~ admin.name ~ ' missing') -%}
       {%-   else -%}
+      {%-     if keys_stat.exists | default(false) and not keys_stat.isreg -%}
+      {%-       set _ = out.append(admin.name ~ ' authorized_keys is not a regular file') -%}
+      {%-     elif keys_stat.isreg | default(false) and keys_stat.size > 65536 -%}
+      {%-       set _ = out.append(admin.name ~ ' authorized_keys is larger than 64 KiB') -%}
+      {%-     elif keys_stat.isreg | default(false) and read.rc != 0 -%}
+      {%-       set _ = out.append(admin.name ~ ' authorized_keys could not be read as the account') -%}
+      {%-     endif -%}
       {%-     if declared | difference(present) | length > 0 -%}
       {%-       set _ = out.append(admin.name ~ ' authorized_keys lacks a declared key') -%}
       {%-     endif -%}
