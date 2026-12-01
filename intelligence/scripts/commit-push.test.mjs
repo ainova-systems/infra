@@ -50,7 +50,29 @@ test('statusEntries reads porcelain -z with both sides of a rename', () => {
     { xy: '??', path: 'b.txt', from: null },
     { xy: ' D', path: 'gone.txt', from: null },
   ]);
-  assert.deepEqual(classifyPaths(['a.txt', 'b.txt', 'old.txt', 'new.txt', 'same.txt'], entries), { added: ['b.txt'], unchanged: ['same.txt'] });
+  assert.deepEqual(classifyPaths(['a.txt', 'b.txt', 'old.txt', 'new.txt', 'same.txt'], entries), { added: ['b.txt'], unchanged: ['same.txt'], halfRenames: [] });
+  assert.deepEqual(classifyPaths(['new.txt'], entries).halfRenames, ['old.txt -> new.txt']);
+  assert.deepEqual(classifyPaths(['old.txt', 'a.txt'], entries).halfRenames, ['old.txt -> new.txt']);
+  assert.deepEqual(classifyPaths(['new.txt'], statusEntries('C  copy.txt\0a.txt\0')).halfRenames, []);
+});
+
+test('a staged rename named by one side only is refused before anything is committed', () => {
+  const s = sandbox();
+  try {
+    s.git('switch', '-c', 'feature/rename');
+    s.git('mv', 'c.txt', 'e.txt');
+    const head = s.git('rev-parse', 'HEAD');
+    for (const side of ['e.txt', 'c.txt']) {
+      const res = s.script('commit-push.mjs', ['--message', 'Renamed c', side]);
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stdout, /^FAIL {2}paths are files with a change to commit - a rename is named by one side only \(c\.txt -> e\.txt\); name both sides$/m);
+      assert.equal(s.git('rev-parse', 'HEAD'), head);
+      assert.equal(s.git('status', '--porcelain'), 'R  c.txt -> e.txt');
+    }
+    assert.equal(s.remoteGit('rev-parse', '--verify', '-q', 'refs/heads/feature/rename'), '');
+  } finally {
+    s.cleanup();
+  }
 });
 
 test('on a feature branch it commits exactly the named paths and pushes the branch', () => {

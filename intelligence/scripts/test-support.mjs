@@ -40,5 +40,5 @@ export function sandbox() {
   git('remote', 'set-head', 'origin', 'main');
   const script = (name, args) => spawnSync(process.execPath, [join(SCRIPTS, name), ...args], { cwd: work, env, encoding: 'utf8' });
   const remoteGit = (...args) => spawnSync('git', ['--git-dir', remote, ...args], { env, encoding: 'utf8' }).stdout.trim();
-  return { dir, work, git, write, script, remoteGit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env, remote, work, git, write, script, remoteGit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }

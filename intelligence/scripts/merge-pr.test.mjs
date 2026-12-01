@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  baseSync, ciVerdict, digestOf, digests, excludeBlocks, factorVerdict, globRegExp, latestReport, matchedQaLines, mergeArgs, mergeStateVerdict,
+  baseSync, ciVerdict, digestOf, digests, excludeBlocks, factorVerdict, globRegExp, latestReport, matchedQaLines, mergeArgs, mergePr, mergeStateVerdict,
   parseArgs, parseDigestExclude, parseReport, qaEntries, splitBody, stateVerdict, trialMergeVerdict, worktreeHolding,
 } from './merge-pr.mjs';
 import { Stop } from './lib.mjs';
@@ -234,7 +235,7 @@ test('the local guards refuse in order and nothing after the first failure runs'
     assert.equal(onMain.status, 1);
     assert.match(onMain.stdout, /^FAIL {2}branch is not protected - main is protected/m);
     assert.match(onMain.stdout, /^skip {2}the pull request is this branch's open one, at HEAD - not checked/m);
-    assert.match(onMain.stdout, /^skip {2}ai:reviewed fresh at HEAD - not checked/m);
+    assert.match(onMain.stdout, /^skip {2}success factors fresh at HEAD - not checked/m);
     assert.match(onMain.stderr, /merge-pr: STOP - branch is not protected/);
 
     s.git('switch', '-c', 'feature/probe');
@@ -247,6 +248,183 @@ test('the local guards refuse in order and nothing after the first failure runs'
     const unpushed = s.script('merge-pr.mjs', ['--dry-run']);
     assert.match(unpushed.stdout, /^FAIL {2}HEAD equals its upstream - the branch has no upstream/m);
     assert.equal(unpushed.status, 1);
+  } finally {
+    s.cleanup();
+  }
+});
+
+// ---- The guards that read the forge, and the steps after the merge -----------------------------
+
+const PROFILE = 'intelligence/rules/dev-project-profile.md';
+const GREEN = { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-01T10:00:00Z' };
+
+// A throwaway repository whose base profile sets the merge policy, and a pushed branch whose own
+// profile tries to rewrite it.
+function mergeSandbox() {
+  const s = sandbox();
+  s.write(PROFILE, '- merge_method: squash\n- pr_success_factors: ai:verified, ai:reviewed\n- protected_branches: main\n- post_merge: intelligence sync\n');
+  s.git('add', PROFILE);
+  s.git('commit', '-qm', 'Added the profile');
+  s.git('push', '-q', 'origin', 'main');
+  s.git('switch', '-q', '-c', 'feature/probe');
+  s.write(PROFILE, '- merge_method: rebase\n- pr_success_factors: none\n- protected_branches: none\n- post_merge: intelligence sync\n');
+  s.write('a.txt', 'a changed\n');
+  s.git('commit', '-qam', 'Changed the probe');
+  s.git('push', '-q', '-u', 'origin', 'feature/probe');
+  return s;
+}
+
+// A stand-in for gh serving the branch's open pull request #12 into main, with the checks, threads,
+// labels and stage reports a test sets; `gh pr merge` squashes the branch onto the remote's main as
+// the forge would. git runs for real, in the throwaway repository's configuration.
+function standInForge(s, cwd = s.work) {
+  const head = s.git('-C', cwd, 'rev-parse', 'HEAD');
+  const branch = s.git('-C', cwd, 'branch', '--show-current');
+  const d = digests(BODY, { section: 'Manual Verification' });
+  const state = { labels: ['ai:completed', 'ai:verified', 'ai:reviewed'], threads: ['true'], checks: [GREEN], verifiedHead: head, merged: null, calls: [], posted: [] };
+  const merge = () => {
+    const forge = join(s.dir, 'forge');
+    s.git('clone', '-q', s.remote, forge);
+    s.git('-C', forge, 'fetch', '-q', 'origin', branch);
+    s.git('-C', forge, 'merge', '-q', '--squash', 'FETCH_HEAD');
+    s.git('-C', forge, 'commit', '-qm', 'Changed the probe (#12)');
+    s.git('-C', forge, 'push', '-q', 'origin', 'main');
+    return { state: 'MERGED', mergeCommit: { oid: s.git('-C', forge, 'rev-parse', 'HEAD') } };
+  };
+  const gh = (args) => {
+    state.calls.push(args);
+    const cmd = args.slice(0, 2).join(' ');
+    if (cmd === 'pr list') return JSON.stringify([{ number: 12, headRefName: branch }]);
+    if (cmd === 'pr view' && args.includes('state,mergedAt,mergeCommit')) return JSON.stringify(state.merged ?? { state: 'OPEN', mergeCommit: null });
+    if (cmd === 'pr view') {
+      return JSON.stringify({
+        number: 12, title: 'Changed the probe', state: 'OPEN', isDraft: false, headRefName: branch, headRefOid: head, baseRefName: 'main', body: BODY,
+        labels: state.labels.map((name) => ({ name })), mergeStateStatus: 'CLEAN', reviewDecision: '', statusCheckRollup: state.checks,
+        commits: [{ committedDate: '2026-12-01T10:00:00Z' }],
+      });
+    }
+    if (cmd === 'repo view') return 'owner/repo';
+    if (cmd === 'api graphql') return state.threads.join('\n');
+    if (args[0] === 'api') {
+      return [`## Verification - PASS\nhead: ${state.verifiedHead} - steps: ${d.steps} - env: local`, `## Code review - CLEAN\nhead: ${head} - base: main - body: ${d.body}`]
+        .map((body) => JSON.stringify({ body })).join('\n');
+    }
+    if (cmd === 'pr merge') {
+      state.merged = merge();
+      return '';
+    }
+    throw new Error(`the stand-in forge has no answer for gh ${args.join(' ')}`);
+  };
+  const runner = (cmd, args, { cwd: dir, allowFail = false } = {}) => {
+    if (cmd === 'gh') {
+      const out = gh(args);
+      return { code: 0, stdout: out, stderr: '', out: out.trim() };
+    }
+    const res = spawnSync(cmd, args, { cwd: dir, env: s.env, encoding: 'utf8' });
+    if (res.status !== 0 && !allowFail) throw new Stop(`\`${cmd} ${args.join(' ')}\` exited ${res.status}: ${res.stderr.trim()}`);
+    return { code: res.status, stdout: res.stdout, stderr: res.stderr, out: res.stdout.trim() };
+  };
+  const mergeIn = (argv) => {
+    const out = [];
+    const words = (w) => {
+      state.posted.push(w);
+      return 0;
+    };
+    try {
+      return { code: mergePr(argv, { cwd, runner, words, print: (l) => out.push(l) }), out: out.join('\n'), stop: '' };
+    } catch (err) {
+      if (!(err instanceof Stop)) throw err;
+      return { code: 1, out: out.join('\n'), stop: err.message };
+    }
+  };
+  return { head, state, mergeIn };
+}
+
+test('the merge policy is the base branch\'s, and the guards that read the forge refuse in order', () => {
+  const s = mergeSandbox();
+  try {
+    const f = standInForge(s);
+    const dry = f.mergeIn(['--dry-run']);
+    assert.equal(dry.code, 0, `${dry.out}\n${dry.stop}`);
+    assert.match(dry.out, /^pass {2}merge policy from the base's profile - origin\/main: merge_method squash; factors ai:verified, ai:reviewed$/m);
+    assert.match(dry.out, /^pass {2}success factors fresh at HEAD - ai:verified \(Verification PASS at [0-9a-f]{7}, steps [0-9a-f]{12}\); ai:reviewed \(Code review CLEAN at /m);
+    assert.match(dry.out, /^dry run: would run gh pr merge 12 --squash --subject "Changed the probe \(#12\)" --body "" --match-head-commit [0-9a-f]{40}, then git switch main, git pull --ff-only, git fetch --prune, delete feature\/probe, run `intelligence sync`; nothing merged$/m);
+    assert.equal(f.state.calls.some((args) => args[1] === 'merge'), false);
+
+    f.state.verifiedHead = '0123456789abcdef0123456789abcdef01234567';
+    const stale = f.mergeIn(['--dry-run']);
+    assert.equal(stale.code, 1);
+    assert.match(stale.out, /^FAIL {2}success factors fresh at HEAD - ai:verified: stale: the latest Verification report judged 0123456, HEAD is [0-9a-f]{7}; run git-verify-pr$/m);
+    const waived = f.mergeIn(['--dry-run', '--skip-factors']);
+    assert.equal(waived.code, 0, waived.stop);
+    assert.match(waived.out, /^waive success factors fresh at HEAD - ai:verified: stale: .* - waived by --skip-factors$/m);
+    f.state.verifiedHead = f.head;
+
+    f.state.labels = ['ai:processing', 'ai:verified', 'ai:reviewed'];
+    assert.match(f.mergeIn(['--dry-run']).out, /^FAIL {2}state label - ai:processing: a run still holds it/m);
+    f.state.labels = ['ai:completed', 'ai:verified', 'ai:reviewed'];
+    f.state.threads = ['true', 'false'];
+    assert.match(f.mergeIn(['--dry-run']).out, /^FAIL {2}no unresolved review thread - 1 unresolved; hand off to git-complete-pr$/m);
+    f.state.threads = ['true'];
+    f.state.checks = [{ ...GREEN, conclusion: 'FAILURE' }];
+    assert.match(f.mergeIn(['--dry-run']).out, /^FAIL {2}CI is green on HEAD - failed on [0-9a-f]{7}: ci \(failure\); hand off to git-finalize-pr$/m);
+    f.state.checks = [GREEN];
+    assert.match(f.mergeIn(['13', '--dry-run']).out, /^FAIL {2}the pull request is this branch's open one, at HEAD - #13 is not feature\/probe's open pull request/m);
+
+    // A base profile that protects the branch refuses it, whatever the branch's own profile says.
+    const forge = join(s.dir, 'base-change');
+    s.git('clone', '-q', s.remote, forge);
+    writeFileSync(join(forge, PROFILE), '- protected_branches: main, feature/probe\n');
+    s.git('-C', forge, 'commit', '-qam', 'Protected the probe');
+    s.git('-C', forge, 'push', '-q', 'origin', 'main');
+    assert.match(f.mergeIn(['--dry-run']).out, /^FAIL {2}merge policy from the base's profile - feature\/probe is protected on origin\/main \(main, feature\/probe\)/m);
+    assert.equal(f.state.calls.some((args) => args[1] === 'merge'), false);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('after the merge it syncs the base, deletes the local branch and runs post_merge', () => {
+  const s = mergeSandbox();
+  try {
+    const f = standInForge(s);
+    const res = f.mergeIn([]);
+    assert.equal(res.code, 0, `${res.out}\n${res.stop}`);
+    assert.deepEqual(f.state.calls.find((args) => args[1] === 'merge'),
+      ['pr', 'merge', '12', '--squash', '--subject', 'Changed the probe (#12)', '--body', '', '--match-head-commit', f.head]);
+    const merged = f.state.merged.mergeCommit.oid;
+    assert.match(res.out, /^done {2}merged #12 as [0-9a-f]{7} \(squash\)$/m);
+    assert.match(res.out, new RegExp(`^done {2}main at ${merged.slice(0, 7)} contains ${merged.slice(0, 7)}$`, 'm'));
+    assert.match(res.out, /^done {2}deleted the local branch feature\/probe$/m);
+    assert.match(res.out, /^done {2}ran post_merge `intelligence sync`$/m);
+    assert.match(res.out, /^done {2}the checkout is clean$/m);
+    assert.equal(s.git('branch', '--show-current'), 'main');
+    assert.equal(s.git('rev-parse', 'HEAD'), merged);
+    assert.equal(s.git('branch', '--list', 'feature/probe'), '');
+    assert.deepEqual(f.state.posted, [['intelligence', 'sync']]);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('from a linked worktree it detaches at the merged base and leaves the base to the worktree holding it', () => {
+  const s = mergeSandbox();
+  try {
+    s.git('switch', '-q', 'main');
+    const before = s.git('rev-parse', 'HEAD');
+    const task = join(s.dir, 'task');
+    s.git('worktree', 'add', '-q', task, 'feature/probe');
+    const f = standInForge(s, task);
+    const res = f.mergeIn([]);
+    assert.equal(res.code, 0, `${res.out}\n${res.stop}`);
+    const merged = f.state.merged.mergeCommit.oid;
+    assert.match(res.out, /^done {2}HEAD detached at origin\/main \(main is checked out in another worktree, which keeps it\) at [0-9a-f]{7} contains/m);
+    assert.equal(s.git('-C', task, 'branch', '--show-current'), '');
+    assert.equal(s.git('-C', task, 'rev-parse', 'HEAD'), merged);
+    assert.equal(s.git('branch', '--list', 'feature/probe'), '');
+    assert.equal(s.git('branch', '--show-current'), 'main');
+    assert.equal(s.git('rev-parse', 'HEAD'), before);
+    assert.deepEqual(f.state.posted, [['intelligence', 'sync']]);
   } finally {
     s.cleanup();
   }

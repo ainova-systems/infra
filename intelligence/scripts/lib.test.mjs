@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Stop, commandWords, enabled, list, loadProfile, parseProfile, plain, protectedBranches, runGuards, stripComment, toolOrNull } from './lib.mjs';
+import {
+  Stop, commandWords, enabled, list, loadProfile, parseProfile, plain, profileAt, protectedBranches, runGuards, stripComment, toolOrNull,
+} from './lib.mjs';
 import { sandbox } from './test-support.mjs';
 
 test('parseProfile reads key: value lines, drops trailing comments and lets a later line win', () => {
@@ -75,6 +77,31 @@ test('loadProfile detects the branches through git itself without a profile', ()
     assert.equal(detected.values.default_branch, 'trunk');
     assert.equal(detected.values.integration_branch, 'develop');
     assert.deepEqual([...protectedBranches(detected.values)].sort(), ['develop', 'main', 'trunk']);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('profileAt reads the profile a commit holds, not the checkout\'s', () => {
+  const s = sandbox();
+  try {
+    const gitOut = toolOrNull('git', s.work);
+    const none = profileAt('refs/remotes/origin/main', gitOut);
+    assert.equal(none.file, null);
+    assert.equal(none.values.merge_method, 'squash');
+    assert.equal(none.values.default_branch, 'main');
+
+    s.write('intelligence/rules/dev-project-profile.md', '- merge_method: merge\n- pr_success_factors: ai:verified\n');
+    s.git('add', 'intelligence/rules/dev-project-profile.md');
+    s.git('commit', '-qm', 'Added the profile');
+    s.git('push', '-q', 'origin', 'main');
+    s.git('switch', '-q', '-c', 'feature/policy');
+    s.write('intelligence/rules/dev-project-profile.md', '- merge_method: rebase\n- pr_success_factors: none\n');
+    const base = profileAt('refs/remotes/origin/main', gitOut);
+    assert.equal(base.file, 'intelligence/rules/dev-project-profile.md');
+    assert.equal(base.values.merge_method, 'merge');
+    assert.equal(base.values.pr_success_factors, 'ai:verified');
+    assert.equal(loadProfile(s.work, gitOut).values.merge_method, 'rebase');
   } finally {
     s.cleanup();
   }

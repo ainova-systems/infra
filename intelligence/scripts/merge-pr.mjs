@@ -7,14 +7,16 @@
 // Guards, each printed pass or FAIL; the first failure stops the run and the rest print as not
 // checked: the branch is not protected (profile `protected_branches`, `default_branch`,
 // `integration_branch`); the working tree is clean; HEAD equals its upstream; the pull request is
-// this branch's open one and its head is HEAD; CI is green on HEAD (`git-finalize-pr` > CI green);
-// no review thread is unresolved; the trial merge with the base finds no conflict; the merge state
-// is not BLOCKED, BEHIND, DIRTY, DRAFT or UNKNOWN; a state label, when there is one, is
-// `ai:completed`; and each profile `pr_success_factors` label is present and fresh at HEAD
-// (`git-pr-labels` > Reading freshness, `git-verify-pr` > Digests). `--skip-factors` waives a missing
-// or stale factor and names it.
+// this branch's open one and its head is HEAD; the merge policy - `merge_method`,
+// `pr_success_factors` and the protected branches - is read from the profile on the fetched
+// `origin/<base>`, never from the pull request's own, and the branch is not protected there; CI is
+// green on HEAD (`git-finalize-pr` > CI green); no review thread is unresolved; the trial merge
+// with the base finds no conflict; the merge state is not BLOCKED, BEHIND, DIRTY, DRAFT or UNKNOWN;
+// a state label, when there is one, is `ai:completed`; and each `pr_success_factors` label is
+// present and fresh at HEAD (`git-pr-labels` > Reading freshness, `git-verify-pr` > Digests).
+// `--skip-factors` waives a missing or stale factor and names it.
 //
-// Then: `gh pr merge` per profile `merge_method` with the subject `<title> (#<n>)`, an empty body and
+// Then: `gh pr merge` per that `merge_method` with the subject `<title> (#<n>)`, an empty body and
 // `--match-head-commit`, `--delete-branch` only under profile `delete_remote_branch`; it confirms
 // the state MERGED, switches to the base, `pull --ff-only`, `fetch --prune` - or, where another
 // worktree has the base checked out, `fetch --prune` and detaches at the base's remote head -
@@ -27,7 +29,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  Stop, commandWords, done, enabled, isMain, list, loadProfile, main, plain, protectedBranches, run, runGuards, runWords,
+  Stop, commandWords, done, enabled, isMain, list, loadProfile, main, plain, profileAt, protectedBranches, run, runGuards, runWords,
   short, tool, toolOrNull,
 } from './lib.mjs';
 
@@ -315,7 +317,7 @@ const jsonLines = (text) => text.split(/\r?\n/).filter((l) => l.trim()).map((l) 
 
 function guards(ctx) {
   const { git, gitOr, gh, profile } = ctx;
-  const list_ = [
+  return [
     {
       name: 'branch is not protected',
       check: (c) => {
@@ -361,6 +363,23 @@ function guards(ctx) {
       },
     },
     {
+      // The merge policy is the base's: a change to the profile in the pull request under review
+      // takes effect once it is merged, never for its own merge.
+      name: "merge policy from the base's profile",
+      check: (c) => {
+        const base = c.view.baseRefName;
+        git('fetch', '--quiet', 'origin', base);
+        const at = profileAt(`refs/remotes/origin/${base}`, gitOr);
+        const method = plain(at.values.merge_method);
+        if (!METHODS.includes(method)) return { ok: false, reason: `merge_method on origin/${base} is \`${method}\`; expected squash, merge or rebase` };
+        const guarded = protectedBranches(at.values);
+        if (guarded.has(c.branch)) return { ok: false, reason: `${c.branch} is protected on origin/${base} (${[...guarded].join(', ')}); run from the pull request's branch` };
+        c.policy = { method, factors: list(at.values.pr_success_factors) };
+        const source = at.file ? `origin/${base}` : `origin/${base}, which has no profile, so the schema defaults`;
+        return { ok: true, detail: `${source}: merge_method ${method}; factors ${c.policy.factors.join(', ') || 'none'}` };
+      },
+    },
+    {
       name: 'CI is green on HEAD',
       check: (c) => {
         const { failed, running, count } = ciVerdict(c.view.statusCheckRollup);
@@ -382,9 +401,9 @@ function guards(ctx) {
     {
       name: 'no conflict with the base',
       check: (c) => {
+        // origin/<base> was fetched by the merge policy guard.
         const base = c.view.baseRefName;
-        git('fetch', '--quiet', 'origin', base);
-        const res = run('git', ['merge-tree', '--write-tree', `refs/remotes/origin/${base}`, c.head], { cwd: ctx.root, allowFail: true });
+        const res = ctx.runner('git', ['merge-tree', '--write-tree', `refs/remotes/origin/${base}`, c.head], { cwd: ctx.root, allowFail: true });
         const verdict = trialMergeVerdict(res.code, `${res.stdout}\n${res.stderr}`);
         if (verdict.ok) return { ok: true, detail: `trial merge with origin/${base}` };
         if (verdict.conflict) return { ok: false, reason: `${verdict.reason}; hand off to ${plain(profile.conflict_skill)}` };
@@ -402,19 +421,24 @@ function guards(ctx) {
         return stateVerdict(c.labels);
       },
     },
-  ];
-  for (const factor of ctx.factors) {
-    list_.push({
-      name: `${factor} fresh at HEAD`,
+    {
+      name: 'success factors fresh at HEAD',
       check: (c) => {
-        const verdict = factorVerdict(factor, freshnessInputs(c));
-        if (verdict.ok || !c.args.skipFactors) return verdict;
-        c.waived.push(`${factor}: ${verdict.reason}`);
-        return { ok: true, waived: `${verdict.reason} - waived by --skip-factors` };
+        if (!c.policy.factors.length) return { ok: true, detail: `origin/${c.view.baseRefName} declares none` };
+        const fresh = [];
+        const stale = [];
+        for (const factor of c.policy.factors) {
+          const verdict = factorVerdict(factor, freshnessInputs(c));
+          if (verdict.ok) fresh.push(`${factor} (${verdict.detail})`);
+          else stale.push(`${factor}: ${verdict.reason}`);
+        }
+        if (!stale.length) return { ok: true, detail: fresh.join('; ') };
+        if (!c.args.skipFactors) return { ok: false, reason: stale.join('; ') };
+        c.waived.push(...stale);
+        return { ok: true, waived: `${stale.join('; ')} - waived by --skip-factors` };
       },
-    });
-  }
-  return list_;
+    },
+  ];
 }
 
 // What freshness is read from, fetched once: the comments, the recomputed digests, and - for a
@@ -431,7 +455,7 @@ function freshnessInputs(c) {
   }
   const current = digests(c.view.body ?? '', { section: plain(profile.verify_section), exclude: parseDigestExclude(profile.digest_exclude), qaLines });
   let labelEvents = [];
-  if (c.factors.some((f) => !STAGE_FACTORS[f])) {
+  if (c.policy.factors.some((f) => !STAGE_FACTORS[f])) {
     const [owner, name] = c.repo.split('/');
     labelEvents = jsonLines(gh('api', 'graphql', '-f', `query=${LABEL_EVENTS}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${c.pr}`,
       '--jq', '.data.repository.pullRequest.timelineItems.nodes[] | select(.label) | {createdAt, label: .label.name}'));
@@ -440,21 +464,21 @@ function freshnessInputs(c) {
   return c.fresh;
 }
 
-function mergePr(argv) {
+// `deps` is for the tests: the directory it runs in, what starts git and gh (`run`'s shape), what
+// runs `post_merge`, and where the lines go.
+export function mergePr(argv, { cwd = process.cwd(), runner = run, words = runWords, print = console.log } = {}) {
   const args = parseArgs(argv);
-  const root = run('git', ['rev-parse', '--show-toplevel']).out;
-  const gitOr = toolOrNull('git', root);
+  const root = runner('git', ['rev-parse', '--show-toplevel'], { cwd }).out;
+  const gitOr = toolOrNull('git', root, runner);
   const { file, values: profile } = loadProfile(root, gitOr);
-  const method = plain(profile.merge_method);
-  if (!METHODS.includes(method)) throw new Stop(`profile merge_method is \`${method}\`; expected squash, merge or rebase`);
-  const factors = list(profile.pr_success_factors);
-  console.log(`merge-pr: profile ${file ?? 'not found, detected defaults'}; merge_method ${method}; factors ${factors.join(', ') || 'none'}`);
+  print(`merge-pr: profile ${file ?? 'not found, detected defaults'}; the merge policy is read from the base branch's profile`);
 
-  const ctx = { args, root, profile, factors, waived: [], git: tool('git', root), gitOr, gh: tool('gh', root) };
-  const result = runGuards(guards(ctx), ctx);
+  const ctx = { args, root, profile, runner, waived: [], git: tool('git', root, runner), gitOr, gh: tool('gh', root, runner) };
+  const result = runGuards(guards(ctx), ctx, print);
   if (!result.ok) throw new Stop(`${result.name}: ${result.reason}`);
 
   const base = ctx.view.baseRefName;
+  const { method } = ctx.policy;
   const ghArgs = mergeArgs({ pr: ctx.pr, method, title: ctx.view.title, head: ctx.head, deleteRemote: enabled(profile.delete_remote_branch) });
   const postMerge = plain(profile.post_merge);
   // Checked before the merge, so a post_merge the script cannot run never strands a merged pull request.
@@ -463,13 +487,13 @@ function mergePr(argv) {
   const sync = baseSync(base, held);
   const onBase = held ? `HEAD detached at origin/${base} (${base} is checked out in another worktree, which keeps it)` : base;
   if (args.dryRun) {
-    console.log(`dry run: would run gh ${ghArgs.map(quoteArg).join(' ')}, then ${sync.map((s) => `git ${s.join(' ')}`).join(', ')}`
+    print(`dry run: would run gh ${ghArgs.map(quoteArg).join(' ')}, then ${sync.map((s) => `git ${s.join(' ')}`).join(', ')}`
       + `${enabled(profile.delete_local_branch) ? `, delete ${ctx.branch}` : ''}${postWords ? `, run \`${postMerge}\`` : ''}; nothing merged`);
     return 0;
   }
 
   const { git, gh } = ctx;
-  const merging = run('gh', ghArgs, { cwd: root, allowFail: true });
+  const merging = runner('gh', ghArgs, { cwd: root, allowFail: true });
   const merged = JSON.parse(gh('pr', 'view', String(ctx.pr), '--json', 'state,mergedAt,mergeCommit'));
   if (merged.state !== 'MERGED') {
     const said = (merging.stderr.trim() || merging.stdout.trim()).split(/\r?\n/).slice(-3).join(' | ');
@@ -477,7 +501,7 @@ function mergePr(argv) {
   }
   const sha = merged.mergeCommit?.oid;
   if (!sha) throw new Stop(`#${ctx.pr} is MERGED, but the forge names no merge commit; the base and the local branch are left as they are`);
-  done(`merged #${ctx.pr} as ${short(sha)} (${method})`);
+  done(`merged #${ctx.pr} as ${short(sha)} (${method})`, print);
 
   const after = (what, fn) => {
     try {
@@ -487,22 +511,22 @@ function mergePr(argv) {
     }
   };
   for (const step of sync) after(`git ${step.join(' ')}`, () => git(...step));
-  if (run('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: root, allowFail: true }).code !== 0) {
+  if (runner('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { cwd: root, allowFail: true }).code !== 0) {
     throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but ${onBase} does not contain it after the sync; the local branch is kept`);
   }
-  done(`${onBase} at ${short(git('rev-parse', 'HEAD'))} contains ${short(sha)}`);
+  done(`${onBase} at ${short(git('rev-parse', 'HEAD'))} contains ${short(sha)}`, print);
   if (enabled(profile.delete_local_branch) && gitOr('rev-parse', '--verify', '-q', `refs/heads/${ctx.branch}`)) {
     // A squash or rebase merge rewrites the commits, so only the confirmed MERGED state makes -D safe.
     after(`deleting ${ctx.branch}`, () => git('branch', method === 'merge' ? '-d' : '-D', ctx.branch));
-    done(`deleted the local branch ${ctx.branch}`);
+    done(`deleted the local branch ${ctx.branch}`, print);
   }
   if (postWords) {
-    if (runWords(postWords, { cwd: root }) !== 0) throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but post_merge \`${postMerge}\` failed`);
-    done(`ran post_merge \`${postMerge}\``);
+    if (words(postWords, { cwd: root }) !== 0) throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but post_merge \`${postMerge}\` failed`);
+    done(`ran post_merge \`${postMerge}\``, print);
   }
   const dirty = git('status', '--porcelain');
   if (dirty) throw new Stop(`#${ctx.pr} is merged as ${short(sha)}, but the checkout is not clean afterwards: ${dirty.split('\n').slice(0, 3).join(', ')}`);
-  done(`the checkout is clean${ctx.waived.length ? `; waived by --skip-factors: ${ctx.waived.join('; ')}` : ''}`);
+  done(`the checkout is clean${ctx.waived.length ? `; waived by --skip-factors: ${ctx.waived.join('; ')}` : ''}`, print);
   return 0;
 }
 

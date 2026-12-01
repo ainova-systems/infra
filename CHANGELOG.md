@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow without a permission prompt.
+- Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow by name without a permission prompt; waiving a success factor with `--skip-factors` still prompts.
 
 ### Fixed
 

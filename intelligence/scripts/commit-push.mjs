@@ -13,7 +13,8 @@
 // profile `commit_style: pack-default`, starts with a capital letter and carries no type prefix
 // (`feat:`); HEAD is a branch that is not protected (profile `protected_branches`, `default_branch`,
 // `integration_branch`); every path is a file or a deleted file inside the repository - never a
-// directory or an ignored path - and has a change to commit.
+// directory or an ignored path - and has a change to commit, and a staged rename is named by both
+// sides.
 //
 // Then it adds the new paths by name, commits exactly the named paths with `git commit --only` and
 // the hooks, checks the commit holds exactly them, and pushes the branch to origin under its own
@@ -87,16 +88,23 @@ export function statusEntries(z) {
   return entries;
 }
 
-// Sorts the named paths against the status: the new ones git add takes, and the ones with no change.
+// Sorts the named paths against the status: the new ones git add takes, the ones with no change, and
+// the renames named by one side only. `git commit --only` would commit that side alone and leave the
+// other staged, so a rename is committed with both sides named (`git-commit-push` step 3).
 export function classifyPaths(paths, entries) {
   const added = [];
   const unchanged = [];
+  const halfRenames = [];
   for (const path of paths) {
     const entry = entries.find((e) => e.path === path || e.from === path);
     if (!entry) unchanged.push(path);
     else if (entry.xy === '??') added.push(path);
+    if (entry?.from && entry.xy.includes('R') && !(paths.includes(entry.from) && paths.includes(entry.path))) {
+      const rename = `${entry.from} -> ${entry.path}`;
+      if (!halfRenames.includes(rename)) halfRenames.push(rename);
+    }
   }
-  return { added, unchanged };
+  return { added, unchanged, halfRenames };
 }
 
 const sameSet = (a, b) => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
@@ -150,8 +158,9 @@ function commitPush(argv) {
           if (!named.includes(rel)) named.push(rel);
         }
         const entries = statusEntries(run('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root }).stdout);
-        const { added, unchanged } = classifyPaths(named, entries);
+        const { added, unchanged, halfRenames } = classifyPaths(named, entries);
         if (unchanged.length) return { ok: false, reason: `no change to commit in ${unchanged.join(', ')}` };
+        if (halfRenames.length) return { ok: false, reason: `a rename is named by one side only (${halfRenames.join(', ')}); name both sides` };
         c.named = named;
         c.added = added;
         return { ok: true, detail: `${named.length} path(s), ${added.length} new` };

@@ -64,21 +64,39 @@ export function list(value) {
 
 export const enabled = (value) => /^(true|yes|on|1)$/i.test(plain(value));
 
-// The profile in the repository at `root`, over the schema defaults. Without a profile file - or
-// with `auto` for a branch - the default branch is the one `refs/remotes/origin/HEAD` names and an
-// existing `origin/develop` is the integration branch, as `git-workflow` detects them. `gitOut` takes
-// git's arguments one by one and returns its output, or null when git failed (`toolOrNull`).
-export function loadProfile(root, gitOut) {
-  const rel = PROFILE_FILES.find((file) => existsSync(join(root, file))) ?? null;
-  const values = { ...DEFAULTS, ...(rel ? parseProfile(readFileSync(join(root, rel), 'utf8')) : {}) };
-  if (!rel || plain(values.default_branch) === 'auto') {
+// A profile's text (null without one) over the schema defaults. Without a profile - or with `auto`
+// for a branch - the default branch is the one `refs/remotes/origin/HEAD` names and an existing
+// `origin/develop` is the integration branch, as `git-workflow` detects them. `gitOut` takes git's
+// arguments one by one and returns its output, or null when git failed (`toolOrNull`).
+//
+// This mirrors how core's `dev-init` push guard (`skills/dev-init/scripts/guard-push.mjs`) reads
+// the profile; package content cannot be imported from here, so a change to one changes the other.
+function resolveProfile(text, gitOut) {
+  const values = { ...DEFAULTS, ...(text !== null ? parseProfile(text) : {}) };
+  if (text === null || plain(values.default_branch) === 'auto') {
     const head = gitOut('symbolic-ref', '-q', 'refs/remotes/origin/HEAD');
     values.default_branch = head?.startsWith('refs/remotes/origin/') ? head.slice('refs/remotes/origin/'.length) : DEFAULTS.default_branch;
   }
-  if (!rel || plain(values.integration_branch) === 'auto') {
+  if (text === null || plain(values.integration_branch) === 'auto') {
     values.integration_branch = gitOut('rev-parse', '--verify', '-q', 'refs/remotes/origin/develop') ? 'develop' : 'none';
   }
-  return { file: rel, values };
+  return values;
+}
+
+// The profile in the checkout at `root`.
+export function loadProfile(root, gitOut) {
+  const rel = PROFILE_FILES.find((file) => existsSync(join(root, file))) ?? null;
+  return { file: rel, values: resolveProfile(rel ? readFileSync(join(root, rel), 'utf8') : null, gitOut) };
+}
+
+// The profile as committed at `ref`, such as a base branch's, which the change under review cannot
+// edit. `file` is null when the commit has no profile, and the values are then the schema defaults.
+export function profileAt(ref, gitOut) {
+  for (const file of PROFILE_FILES) {
+    const text = gitOut('show', `${ref}:${file}`);
+    if (text !== null) return { file, values: resolveProfile(text, gitOut) };
+  }
+  return { file: null, values: resolveProfile(null, gitOut) };
 }
 
 // Profile `protected_branches`; the default and integration branches always are.
@@ -101,9 +119,10 @@ export function run(cmd, args, { cwd, allowFail = false } = {}) {
   return { code: res.status, stdout, stderr, out: stdout.trim() };
 }
 
-export const tool = (cmd, cwd) => (...args) => run(cmd, args, { cwd }).out;
-export const toolOrNull = (cmd, cwd) => (...args) => {
-  const res = run(cmd, args, { cwd, allowFail: true });
+// A program as a function of its arguments. `runner` is `run` unless a test stands in for it.
+export const tool = (cmd, cwd, runner = run) => (...args) => runner(cmd, args, { cwd }).out;
+export const toolOrNull = (cmd, cwd, runner = run) => (...args) => {
+  const res = runner(cmd, args, { cwd, allowFail: true });
   return res.code === 0 ? res.out : null;
 };
 

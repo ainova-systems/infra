@@ -62,8 +62,9 @@ install the Intelligence CLI at the `engine_version` that `intelligence.lock` pi
 `.claude/settings.json` of that output, so until the sync a Claude Code session loads none of this repository's rules
 and the push guard its hook runs is missing: the hook fails without blocking, and a push to `main` goes unchecked.
 An agent commits and pushes, merges a pull request and publishes a release through the guarded scripts in
-`intelligence/scripts/` (`commit-push.mjs`, `merge-pr.mjs`, `release.mjs`), which `.claude/settings.json` allows
-without a prompt while the raw merge, release and tag-push commands keep theirs.
+`intelligence/scripts/` (`commit-push.mjs`, `merge-pr.mjs`, `release.mjs`). `.claude/settings.json` allows those three
+by name, and nothing else in that folder, without a prompt; the raw merge, release and tag-push commands keep theirs,
+and so does `merge-pr.mjs` with `--skip-factors`, so waiving a success factor always reaches the owner.
 
 1. Branch from `main`.
 2. Make the change; run `bash scripts/verify.sh` (or the parts it touches: `cli`, `packs`, `scripts`, `collection`).
