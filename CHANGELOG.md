@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `infra ui <ui>` and `infra connect <target> ui <ui>` open the browser only when run from a terminal with `INFRA_NO_BROWSER` unset or empty; from an agent, a script or a pipe they print the URL and state on stderr why no browser opened, instead of opening a browser tab on the operator's machine.
 - `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 - `collection/scripts/validate.sh` passes in the control container, whose image already holds the pinned collections, instead of failing to resolve them on a fresh checkout.
-- `compose_host`: the check reads the deploy account's `~/.ssh/authorized_keys` as the account, only when it is a regular file of at most 64 KiB, for at most ten seconds, so a link there no longer makes root read the file it names into the run's output and a FIFO no longer stalls the check; a larger file fails the check.
+- `compose_host`: the check reads the deploy account's `~/.ssh/authorized_keys` as the account, only when it is a regular file, for at most ten seconds and 64 KiB, so a link there no longer makes root read the file it names into the run's output and a FIFO no longer stalls the check; a file larger than 64 KiB fails the check.
 
 ## [0.5.4] - 2026-12-01
 
