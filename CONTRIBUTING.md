@@ -61,9 +61,12 @@ install the Intelligence CLI at the `engine_version` that `intelligence.lock` pi
 (`npm install -g @ainova-systems/intelligence@<version>`), then run `intelligence sync`. Git tracks only
 `.claude/settings.json` of that output, so until the sync a Claude Code session loads none of this repository's rules
 and the push guard its hook runs is missing: the hook fails without blocking, and a push to `main` goes unchecked.
+An agent commits and pushes, merges a pull request and publishes a release through the guarded scripts in
+`intelligence/scripts/` (`commit-push.mjs`, `merge-pr.mjs`, `release.mjs`), which `.claude/settings.json` allows
+without a prompt while the raw merge, release and tag-push commands keep theirs.
 
 1. Branch from `main`.
-2. Make the change; run `bash scripts/verify.sh` (or the parts it touches: `cli`, `packs`, `collection`).
+2. Make the change; run `bash scripts/verify.sh` (or the parts it touches: `cli`, `packs`, `scripts`, `collection`).
 3. Update `CHANGELOG.md` under `[Unreleased]` in the same change.
 4. Open a PR. Commit messages: one line, capital first letter, past tense, no `Co-Authored-By` or other generated
    trailers.

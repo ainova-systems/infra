@@ -7,7 +7,9 @@
   },
   "permissions": {
     "allow": [
-      "Bash(node .claude/skills/*/scripts/*)"
+      "Bash(node .claude/skills/*/scripts/*)",
+      "Bash(node intelligence/scripts/*)",
+      "PowerShell(node intelligence/scripts/*)"
     ],
     "ask": [
       "Bash(gh pr merge:*)",

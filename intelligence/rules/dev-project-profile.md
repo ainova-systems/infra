@@ -69,7 +69,7 @@ as plain `key: value` lines.
 - draft_ready: finalize
 - delete_local_branch: true
 - delete_remote_branch: false          <!-- the repository deletes head branches on merge -->
-- post_merge: none
+- post_merge: intelligence sync        <!-- re-renders the gitignored agent context (.claude/) from the merged base -->
 
 ## Releases
 
