@@ -761,28 +761,35 @@
   connection: local
   gather_facts: false
   tasks:
-    # A link in the deploy account's home must never make the root-run check read the file it names, and a FIFO
-    # there must not stall it.
+    # A link in the deploy account's home must never make the root-run check read the file it names, a FIFO there
+    # must not stall it, and a key beyond the bytes read must not pass unseen.
     - name: Assert the compose_host check reads the deploy home as the account, bounded, and only a regular file
       vars:
         local_probes_compose_check: "{{ lookup('ansible.builtin.file', '../roles/compose_host/tasks/check.yml') | from_yaml }}"
         local_probes_compose_findings: >-
-          {%- set ns = namespace(reads=0) -%}
+          {%- set ns = namespace(reads=0, limit='none') -%}
           {%- for task in local_probes_compose_check -%}
           {%-   set argv = task.get('ansible.builtin.command', {}).get('argv', []) -%}
           {%-   if 'compose_host_deploy_home' in (argv | join(' ')) -%}
           {%-     set ns.reads = ns.reads + 1 -%}
-          {%-     if not (argv[:2] == ['runuser', '-u'] and 'compose_host_deploy_user' in argv[2] and argv[3:5] == ['--', 'timeout']
-                          and argv[6:8] == ['head', '-c']) -%}
+          {%-     if argv[:2] == ['runuser', '-u'] and 'compose_host_deploy_user' in argv[2] and argv[3:5] == ['--', 'timeout']
+                     and argv[6:8] == ['head', '-c'] -%}
+          {%-       set ns.limit = argv[8] -%}
+          {%-     else -%}
           {{ task.name }} reads as root or unbounded;
           {%-     endif -%}
           {%-     if 'stat.isreg' not in ([task.get('when', '')] | flatten | join(' ')) -%}
           {{ task.name }} reads what is not a regular file;
           {%-     endif -%}
           {%-   endif -%}
-          {%-   if 'compose_host__authorized_keys.stdout_lines' in (task.get('ansible.builtin.assert', {}).get('that', []) | join(' '))
-                  and 'compose_host__authorized_keys.rc == 0' not in (task.get('ansible.builtin.assert', {}).get('that', []) | join(' ')) -%}
+          {%-   set that = task.get('ansible.builtin.assert', {}).get('that', []) | join(' ') -%}
+          {%-   if 'compose_host__authorized_keys.stdout_lines' in that -%}
+          {%-     if 'compose_host__authorized_keys.rc == 0' not in that -%}
           {{ task.name }} accepts a failed read;
+          {%-     endif -%}
+          {%-     if ('compose_host__authorized_keys_stat.stat.size <= ' ~ ns.limit) not in that -%}
+          {{ task.name }} accepts a file longer than the read;
+          {%-     endif -%}
           {%-   endif -%}
           {%- endfor -%}
           {{ '' if ns.reads > 0 else 'no read of the deploy home found;' }}
