@@ -1,0 +1,105 @@
+---
+# Read-only. One assert at the end lists every failed control. A host that has not joined the tailnet yet is
+# reported, not failed: joining is the owner's step.
+
+- name: Validate host and inputs
+  ansible.builtin.include_tasks: assert.yml
+
+- name: Read the installed client
+  ansible.builtin.command:
+    argv: [dpkg-query, --show, "--showformat=${Version} ${Status}", tailscale]
+  register: tailscale__package
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the keyring
+  ansible.builtin.command:
+    argv: [gpg, --batch, --show-keys, --with-colons, "{{ tailscale__keyring }}"]
+  register: tailscale__keyring_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the package source
+  ansible.builtin.command:
+    argv: [cat, --, "{{ tailscale__source_file }}"]
+  register: tailscale__source_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the daemon state
+  ansible.builtin.command:
+    argv: [systemctl, show, tailscaled.service, --property=UnitFileState, --property=ActiveState]
+  register: tailscale__daemon
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the client preferences
+  ansible.builtin.command:
+    argv: [tailscale, debug, prefs]
+  register: tailscale__prefs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the tailnet state
+  ansible.builtin.command:
+    argv: [tailscale, status, --json]
+  register: tailscale__status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the firewall rules
+  ansible.builtin.command:
+    argv: [ufw, status]
+  register: tailscale__ufw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the join state
+  ansible.builtin.set_fact:
+    tailscale__backend: >-
+      {{ (tailscale__status.stdout | default('{}', true) | from_json).BackendState | default('unknown')
+         if tailscale__status.rc | default(1) == 0 else 'unknown' }}
+
+- name: Report a host that has not joined the tailnet
+  ansible.builtin.debug:
+    msg: >-
+      tailscale: not joined ({{ tailscale__backend }}). The owner runs `sudo tailscale up` on the host once, with no
+      route or exit node flags. This is reported, not failed.
+  when: tailscale__backend != 'Running'
+
+- name: Assert tailscale controls
+  ansible.builtin.assert:
+    that:
+      - tailscale__failures | length == 0
+    fail_msg: "tailscale FAILED: {{ tailscale__failures | join('; ') }}"
+    success_msg: >-
+      tailscale OK: {{ tailscale_version }} held, daemon running, {{ tailscale__backend }}, no advertised route,
+      inbound {{ tailscale__allow | map(attribute='port') | join(', ') }} on {{ tailscale_interface }} only
+  vars:
+    tailscale__failures_text: >-
+      {{ '' if tailscale__package.stdout | default('') == tailscale_version ~ ' hold ok installed'
+         else 'client is not ' ~ tailscale_version ~ ' installed and held (' ~ (tailscale__package.stdout | default('missing', true)) ~ ');' }}
+      {{- '' if tailscale__keyring_read.stdout_lines | default([]) | select('match', '^fpr:') | map('split', ':')
+                | map(attribute=9) | first | default('') == tailscale_apt_key_fingerprint
+         else ' keyring ' ~ tailscale__keyring ~ ' is not the pinned key;' }}
+      {{- '' if (tailscale__source_read.stdout | default('') | trim) == (tailscale__source_line | trim)
+         else ' ' ~ tailscale__source_file ~ ' differs from the role;' }}
+      {{- '' if 'UnitFileState=enabled' in tailscale__daemon.stdout_lines | default([])
+                and 'ActiveState=active' in tailscale__daemon.stdout_lines | default([])
+         else ' tailscaled is not enabled and active;' }}
+      {{- '' if tailscale__advertised | length == 0
+         else ' the host advertises ' ~ (tailscale__advertised | join(', ')) ~ ' to the tailnet: no route and no exit node are allowed;' }}
+      {%- for rule in tailscale__allow -%}
+      {%-   if not (tailscale__ufw.stdout_lines | default([])
+                    | select('match', '^' ~ rule.port ~ '/' ~ rule.proto ~ ' on ' ~ tailscale_interface ~ '\s+ALLOW IN\s')
+                    | list) %} inbound {{ rule.port }}/{{ rule.proto }} on {{ tailscale_interface }} is not allowed;
+      {%-   endif -%}
+      {%- endfor -%}
+    tailscale__failures: "{{ (tailscale__failures_text | default('', true)).split(';') | map('trim') | select | list }}"

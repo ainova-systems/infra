@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `tailscale` role: the Tailscale client from the vendor's signed repository at a pinned version, with SSH and declared ports allowed on the tailnet interface only, so a host is reached from anywhere through the tailnet while its other networks can be treated as public. The owner joins each host with `sudo tailscale up`; the check fails while the host advertises a route or an exit node.
+
 ### Changed
 
 - Contributing: agents commit and push, merge pull requests and publish releases through the guarded scripts in `intelligence/scripts/`, which the Claude Code settings allow by name without a permission prompt; waiving a success factor with `--skip-factors` still prompts.

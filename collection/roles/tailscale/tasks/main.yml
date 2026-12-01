@@ -1,0 +1,121 @@
+---
+# Apply. Idempotent and fail-closed: inputs and the signing key are verified before anything is trusted. Joining the
+# tailnet is never done here: the owner runs `sudo tailscale up` once, and the check reports until then.
+
+- name: Validate host and inputs
+  ansible.builtin.include_tasks: assert.yml
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, gnupg, ufw]
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the apt keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Read the signing key candidate
+  ansible.builtin.stat:
+    path: "{{ tailscale__key_candidate }}"
+    get_checksum: false
+  register: tailscale__key_candidate_stat
+
+- name: Report the signing key a first install downloads
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ tailscale__key_url }} to {{ tailscale__key_candidate }} and trust it only with primary
+      fingerprint {{ tailscale_apt_key_fingerprint }}
+  when: tailscale__key_pending | bool
+
+- name: Verify and install the signing key, the source and the client
+  when: not tailscale__key_pending | bool
+  block:
+    - name: Download the signing key candidate
+      ansible.builtin.get_url:
+        url: "{{ tailscale__key_url }}"
+        dest: "{{ tailscale__key_candidate }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: true
+      changed_when: false
+
+    - name: Read the candidate's primary fingerprint
+      ansible.builtin.command:
+        argv: [gpg, --batch, --show-keys, --with-colons, "{{ tailscale__key_candidate }}"]
+      register: tailscale__key
+      changed_when: false
+      check_mode: false
+
+    - name: Assert the candidate is the pinned key
+      ansible.builtin.assert:
+        that:
+          - >-
+            tailscale__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
+            | map(attribute=9) | first | default('') == tailscale_apt_key_fingerprint
+        fail_msg: >-
+          The signing key at {{ tailscale__key_url }} is not {{ tailscale_apt_key_fingerprint }}; nothing was trusted.
+        quiet: true
+
+    - name: Install the verified key
+      ansible.builtin.copy:
+        src: "{{ tailscale__key_candidate }}"
+        dest: "{{ tailscale__keyring }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Configure the package source
+      ansible.builtin.copy:
+        dest: "{{ tailscale__source_file }}"
+        content: "{{ tailscale__source_line }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      register: tailscale__source
+
+    - name: Release the hold for a pin change
+      ansible.builtin.dpkg_selections:
+        name: tailscale
+        selection: install
+      changed_when: false
+      failed_when: false
+
+    - name: Install the pinned client
+      ansible.builtin.apt:
+        name: "tailscale={{ tailscale_version }}"
+        state: present
+        allow_downgrade: true
+        install_recommends: false
+        update_cache: "{{ tailscale__source is changed }}"
+
+    - name: Hold the client at its pin
+      ansible.builtin.dpkg_selections:
+        name: tailscale
+        selection: hold
+
+    - name: Run the daemon
+      ansible.builtin.systemd_service:
+        name: tailscaled.service
+        enabled: true
+        state: started
+
+# Bound to the tailnet interface: a packet from any other network never matches, whatever its source address.
+- name: Allow inbound ports on the tailnet interface only
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ tailscale_interface }}"
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+  loop: "{{ tailscale__allow }}"
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }} on {{ tailscale_interface }}"

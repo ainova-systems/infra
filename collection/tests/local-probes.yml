@@ -781,3 +781,50 @@
         fail_msg: "derived {{ host_base__admins }} / {{ host_base__ssh_users }} / {{ host_base__sudoers_content }}"
       vars:
         local_probes_sudoers: "alpha ALL=(ALL:ALL) NOPASSWD: ALL\nbeta ALL=(ALL:ALL) NOPASSWD: ALL\ngamma ALL=(ALL:ALL) NOPASSWD: ALL\n"
+
+- name: Exercise the tailscale derived values
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/tailscale/defaults/main.yml
+    - ../roles/tailscale/vars/main.yml
+  tasks:
+    - name: Assert a plain member advertises nothing
+      vars:
+        tailscale__prefs: {stdout: '{"AdvertiseRoutes": null, "ExitNodeID": "", "RouteAll": true}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised | length == 0
+
+    - name: Assert an exit node and a subnet router are seen
+      vars:
+        tailscale__prefs: {stdout: '{"AdvertiseRoutes": ["192.168.1.0/24", "0.0.0.0/0", "::/0"]}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised == ['192.168.1.0/24', '0.0.0.0/0', '::/0']
+
+    - name: Assert unreadable preferences count as nothing advertised for the parser
+      vars:
+        tailscale__prefs: {stdout: ''}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised | length == 0
+
+    - name: Assert SSH is always allowed first, then the declared ports
+      vars:
+        tailscale_firewall_allow: [{port: 3389, proto: tcp}]
+      ansible.builtin.assert:
+        that:
+          - >-
+            tailscale__allow == [{'port': 22, 'proto': 'tcp'}, {'port': 3389, 'proto': 'tcp'}]
+
+    - name: Assert the package source names the release and the pinned keyring
+      vars:
+        ansible_facts: {distribution_release: resolute}
+      ansible.builtin.assert:
+        that:
+          - >-
+            tailscale__source_line | trim == 'deb [signed-by=/etc/apt/keyrings/tailscale-archive-keyring.gpg]
+            https://pkgs.tailscale.com/stable/ubuntu resolute main'
+          - tailscale__key_url == 'https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg'

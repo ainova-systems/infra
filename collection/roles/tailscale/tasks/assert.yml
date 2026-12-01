@@ -1,0 +1,29 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system and architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['26.04', '24.04']
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: tailscale supports Ubuntu 26.04 and 24.04 on x86_64 with systemd only.
+    quiet: true
+
+- name: Assert tailscale inputs
+  ansible.builtin.assert:
+    that:
+      - tailscale_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
+      - tailscale_apt_repo_url is match('^https://[^\s]+[^/\s]$')
+      - tailscale_apt_key_fingerprint is match('^[0-9A-F]{40}$')
+      - tailscale_interface is match('^[a-z][a-z0-9]{0,14}$')
+      - tailscale_firewall_allow is sequence and tailscale_firewall_allow is not string
+      - tailscale_firewall_allow | rejectattr('port', 'defined') | list | length == 0
+      - tailscale_firewall_allow | map(attribute='port') | map('int') | select('lt', 1) | list | length == 0
+      - tailscale_firewall_allow | map(attribute='port') | map('int') | select('gt', 65535) | list | length == 0
+      - tailscale_firewall_allow | map(attribute='proto', default='') | reject('in', ['tcp', 'udp']) | list | length == 0
+    fail_msg: >-
+      tailscale needs an exact version, an https repository, a 40-hex key fingerprint, an interface name, and
+      tailscale_firewall_allow entries of {port: 1-65535, proto: tcp|udp}.
+    quiet: true

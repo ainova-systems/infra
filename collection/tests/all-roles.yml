@@ -30,6 +30,9 @@
     - name: Import agent_workstation
       ansible.builtin.import_role:
         name: ainova.infra.agent_workstation
+    - name: Import tailscale
+      ansible.builtin.import_role:
+        name: ainova.infra.tailscale
     - name: Import host_health
       ansible.builtin.import_role:
         name: ainova.infra.host_health
@@ -75,6 +78,10 @@
     - name: Check agent_workstation
       ansible.builtin.import_role:
         name: ainova.infra.agent_workstation
+        tasks_from: check
+    - name: Check tailscale
+      ansible.builtin.import_role:
+        name: ainova.infra.tailscale
         tasks_from: check
     - name: Check host_health
       ansible.builtin.import_role:
