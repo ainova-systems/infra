@@ -1,0 +1,11 @@
+# Managed by the operator_runtime role; local edits are overwritten.
+[Unit]
+Description=Operator CLI update every {{ operator_runtime_update_interval_hours }} hours
+
+[Timer]
+OnCalendar={{ operator_runtime__on_calendar }}
+RandomizedDelaySec={{ operator_runtime_update_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -728,3 +728,120 @@
         fail_msg: "derived {{ host_base__admins }} / {{ host_base__ssh_users }} / {{ host_base__sudoers_content }}"
       vars:
         local_probes_sudoers: "alpha ALL=(ALL:ALL) NOPASSWD: ALL\nbeta ALL=(ALL:ALL) NOPASSWD: ALL\ngamma ALL=(ALL:ALL) NOPASSWD: ALL\n"
+
+- name: Exercise the operator_runtime templates and CLI updater
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/operator_runtime/defaults/main.yml
+    - ../roles/operator_runtime/vars/main.yml
+  tasks:
+    - name: Set the instance fixtures
+      ansible.builtin.set_fact:
+        operator_runtime_instances:
+          - {account: alpha, project: tomis, manifest: /home/alpha/work/repo-d0/operator.yaml, host: vm1}
+          - {account: alpha, project: demo, manifest: /home/alpha/work/demo/operator.yaml, env_file: /home/alpha/.config/demo.env}
+          - {account: beta, project: tomis, manifest: /home/beta/work/repo/operator.yaml}
+        operator_runtime_update_mode: channel
+
+    - name: Assert the environment file of an instance with a host
+      vars:
+        operator_runtime__home: /home/alpha
+        operator_runtime__instance: "{{ operator_runtime_instances[0] }}"
+        local_probes_operator_env: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator.env.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_operator_env.splitlines() | reject('match', '^#') | list
+            == ['OPERATOR_MANIFEST=/home/alpha/work/repo-d0/operator.yaml', 'OPERATOR_HOST=vm1',
+                'PATH=/home/alpha/.local/bin:/home/alpha/.dotnet/tools:/usr/local/bin:/usr/bin:/bin']
+        fail_msg: "{{ local_probes_operator_env }}"
+
+    - name: Assert the environment file of an instance with a secrets file and no host
+      vars:
+        operator_runtime__home: /home/alpha
+        operator_runtime__instance: "{{ operator_runtime_instances[1] }}"
+        local_probes_operator_env: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator.env.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_operator_env.splitlines() | select('match', '^OPERATOR_HOST=') | list | length == 0
+          - "'OPERATOR_ENV_FILE=/home/alpha/.config/demo.env' in local_probes_operator_env.splitlines()"
+        fail_msg: "{{ local_probes_operator_env }}"
+
+    - name: Assert the update service restarts only the account's own instances
+      vars:
+        operator_runtime__account: alpha
+        operator_runtime__home: /home/alpha
+        local_probes_operator_unit: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator-runtime-update.service.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_operator_unit.splitlines() | select('match', '^ExecStart=') | list
+            == ['ExecStart=/usr/local/libexec/operator-runtime-update @ainova-systems/operator latest operator@tomis.service operator@demo.service']
+        fail_msg: "{{ local_probes_operator_unit }}"
+
+    - name: Assert the update schedule of the default interval
+      ansible.builtin.assert:
+        that:
+          - operator_runtime__on_calendar == '*-*-* 00,04,08,12,16,20:00:00'
+
+    - name: Create a scratch directory for the updater
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: operator-update
+      register: local_probes_updater_dir
+
+    - name: Render the updater and stub its commands
+      ansible.builtin.copy:
+        dest: "{{ local_probes_updater_dir.path }}/{{ item.name }}"
+        content: "{{ item.content }}"
+        mode: "0755"
+      loop:
+        - {name: operator-runtime-update, content: "{{ lookup('ansible.builtin.template', '../roles/operator_runtime/templates/operator-runtime-update.sh.j2') }}"}
+        # operator prints $STUB_INSTALLED, or the candidate once npm installed it; npm answers $STUB_CANDIDATE and
+        # logs installs; systemctl logs restarts.
+        - {name: operator, content: "#!/bin/sh\nif [ -f \"$HOME/installed\" ]; then echo \"operator $STUB_CANDIDATE\"; elif [ -n \"$STUB_INSTALLED\" ]; then echo \"operator $STUB_INSTALLED\"; else exit 127; fi\n"}
+        - {name: npm, content: "#!/bin/sh\nif [ \"$1\" = view ]; then echo \"$STUB_CANDIDATE\"; else echo \"npm $*\" >> \"$STUB_LOG\"; touch \"$HOME/installed\"; fi\n"}
+        - {name: systemctl, content: "#!/bin/sh\necho \"systemctl $*\" >> \"$STUB_LOG\"\n"}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Run the updater against installed, candidate pairs
+      ansible.builtin.shell:
+        cmd: >-
+          rm -f "$STUB_LOG" "$HOME/installed"; STUB_INSTALLED="{{ item.installed }}" ./operator-runtime-update @ainova-systems/operator latest
+          operator@tomis.service >/dev/null; cat "$STUB_LOG" 2>/dev/null || true
+        chdir: "{{ local_probes_updater_dir.path }}"
+      environment:
+        PATH: "{{ local_probes_updater_dir.path }}:/usr/bin:/bin"
+        STUB_CANDIDATE: 0.11.11
+        STUB_LOG: "{{ local_probes_updater_dir.path }}/calls.log"
+        HOME: "{{ local_probes_updater_dir.path }}"
+      loop:
+        - {installed: "", expect_install: true}
+        - {installed: 0.11.10, expect_install: true}
+        - {installed: 0.11.11, expect_install: false}
+        - {installed: 0.12.0, expect_install: false}
+      loop_control:
+        label: "installed {{ item.installed | default('none', true) }}"
+      register: local_probes_updater_runs
+      changed_when: false
+
+    - name: Assert the updater installs only a newer release and then restarts
+      ansible.builtin.assert:
+        that:
+          - >-
+            (item.stdout_lines | select('search', '^npm install --global --prefix .*/\.local .*@ainova-systems/operator@0\.11\.11$')
+             | list | length == 1) == item.item.expect_install
+          - >-
+            ('systemctl --user try-restart operator@tomis.service' in item.stdout_lines) == item.item.expect_install
+        fail_msg: "installed {{ item.item.installed }}: {{ item.stdout_lines }}"
+      loop: "{{ local_probes_updater_runs.results }}"
+      loop_control:
+        label: "installed {{ item.item.installed | default('none', true) }}"
+
+    - name: Remove the updater scratch directory
+      ansible.builtin.file:
+        path: "{{ local_probes_updater_dir.path }}"
+        state: absent

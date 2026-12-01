@@ -1,0 +1,174 @@
+---
+# One account (loop_var operator_runtime__account). Every write into the home runs as the account, so an
+# account-controlled path never redirects a root write.
+
+- name: Resolve {{ operator_runtime__account }}
+  ansible.builtin.set_fact:
+    operator_runtime__home: "{{ operator_runtime__account_of[operator_runtime__account].home }}"
+    operator_runtime__uid: "{{ operator_runtime__account_of[operator_runtime__account].uid }}"
+    operator_runtime__instances_here: "{{ operator_runtime_instances | selectattr('account', 'equalto', operator_runtime__account) | list }}"
+
+- name: Read the configuration paths of {{ operator_runtime__account }}
+  ansible.builtin.stat:
+    path: "{{ operator_runtime__home }}/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: [.config, .config/operator, .config/systemd, .config/systemd/user]
+  register: operator_runtime__dirs
+
+- name: Assert the configuration paths of {{ operator_runtime__account }} are plain directories
+  ansible.builtin.assert:
+    that:
+      - operator_runtime__dirs.results | selectattr('stat.exists') | selectattr('stat.islnk') | list | length == 0
+      - operator_runtime__dirs.results | selectattr('stat.exists') | rejectattr('stat.isdir') | list | length == 0
+    fail_msg: >-
+      A configuration path of {{ operator_runtime__account }} (~/.config, ~/.config/operator, ~/.config/systemd/user)
+      is a link or a file; move it away deliberately.
+    quiet: true
+
+- name: Keep the user manager of {{ operator_runtime__account }} running without a login
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ operator_runtime__account }}"]
+    creates: /var/lib/systemd/linger/{{ operator_runtime__account }}
+
+- name: Write the service files of {{ operator_runtime__account }}
+  become: true
+  become_user: "{{ operator_runtime__account }}"
+  block:
+    - name: Create the configuration directories of {{ operator_runtime__account }}
+      ansible.builtin.file:
+        path: "{{ operator_runtime__home }}/{{ item }}"
+        state: directory
+        mode: "0700"
+        follow: false
+      loop: [.config, .config/operator, .config/systemd, .config/systemd/user]
+
+    - name: Write the environment files of {{ operator_runtime__account }}
+      ansible.builtin.template:
+        src: operator.env.j2
+        dest: "{{ operator_runtime__home }}/.config/operator/{{ operator_runtime__instance.project }}.env"
+        mode: "0600"
+        follow: false
+      loop: "{{ operator_runtime__instances_here }}"
+      loop_control:
+        loop_var: operator_runtime__instance
+        label: "{{ operator_runtime__instance.project }}"
+
+    - name: Write the service unit of {{ operator_runtime__account }}
+      ansible.builtin.template:
+        src: operator@.service.j2
+        dest: "{{ operator_runtime__home }}/.config/systemd/user/operator@.service"
+        mode: "0600"
+        follow: false
+
+    - name: Write the update units of {{ operator_runtime__account }}
+      ansible.builtin.template:
+        src: "{{ operator_runtime__update_unit }}.{{ item }}.j2"
+        dest: "{{ operator_runtime__home }}/.config/systemd/user/{{ operator_runtime__update_unit }}.{{ item }}"
+        mode: "0600"
+        follow: false
+      loop: [service, timer]
+      when: operator_runtime_update_mode == 'channel'
+
+- name: Retire the update timer of {{ operator_runtime__account }} in manual mode
+  when: operator_runtime_update_mode == 'manual'
+  become: true
+  become_user: "{{ operator_runtime__account }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ operator_runtime__uid }}
+  block:
+    - name: Read the update timer of {{ operator_runtime__account }}
+      ansible.builtin.stat:
+        path: "{{ operator_runtime__home }}/.config/systemd/user/{{ operator_runtime__update_unit }}.timer"
+        follow: false
+        get_checksum: false
+      register: operator_runtime__old_timer
+
+    - name: Stop the update timer of {{ operator_runtime__account }}
+      ansible.builtin.systemd_service:
+        name: "{{ operator_runtime__update_unit }}.timer"
+        scope: user
+        enabled: false
+        state: stopped
+      when:
+        - operator_runtime__old_timer.stat.exists
+        - not ansible_check_mode
+
+    - name: Remove the update units of {{ operator_runtime__account }}
+      ansible.builtin.file:
+        path: "{{ operator_runtime__home }}/.config/systemd/user/{{ operator_runtime__update_unit }}.{{ item }}"
+        state: absent
+      loop: [service, timer]
+
+- name: Read the CLI of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ operator_runtime__account }}"
+      - --
+      - env
+      - -i
+      - HOME={{ operator_runtime__home }}
+      - PATH={{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}
+      - sh
+      - -c
+      - command -v operator
+  register: operator_runtime__cli
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# channel: an account without a CLI gets the channel's release, so its service can start.
+- name: Install the first CLI of {{ operator_runtime__account }}
+  ansible.builtin.command:
+    argv: ["{{ operator_runtime_update_command }}", "{{ operator_runtime_package }}", "{{ operator_runtime_update_channel }}"]
+  become: true
+  become_user: "{{ operator_runtime__account }}"
+  environment:
+    HOME: "{{ operator_runtime__home }}"
+    PATH: "{{ operator_runtime_path | map('regex_replace', '^~/', operator_runtime__home ~ '/') | join(':') }}"
+    XDG_RUNTIME_DIR: /run/user/{{ operator_runtime__uid }}
+  changed_when: true
+  when:
+    - operator_runtime_update_mode == 'channel'
+    - operator_runtime__cli.rc != 0
+    - not ansible_check_mode
+
+- name: Assert the CLI of {{ operator_runtime__account }} is on the service PATH
+  ansible.builtin.assert:
+    that:
+      - operator_runtime__cli.rc == 0 or (operator_runtime_update_mode == 'channel' and not ansible_check_mode)
+    fail_msg: >-
+      operator is not on the service PATH of {{ operator_runtime__account }}. Install it in that account
+      (npm install --global --prefix ~/.local {{ operator_runtime_package }}, or a local build), or set
+      operator_runtime_update_mode: channel.
+    quiet: true
+
+# enabled + started never restarts a running daemon.
+- name: Run the services of {{ operator_runtime__account }}
+  when: not ansible_check_mode
+  become: true
+  become_user: "{{ operator_runtime__account }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ operator_runtime__uid }}
+  block:
+    - name: Enable the instances of {{ operator_runtime__account }}
+      ansible.builtin.systemd_service:
+        name: operator@{{ item.project }}.service
+        scope: user
+        daemon_reload: true
+        enabled: true
+        state: started
+      loop: "{{ operator_runtime__instances_here }}"
+      loop_control:
+        label: operator@{{ item.project }}
+
+    - name: Enable the update timer of {{ operator_runtime__account }}
+      ansible.builtin.systemd_service:
+        name: "{{ operator_runtime__update_unit }}.timer"
+        scope: user
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: operator_runtime_update_mode == 'channel'

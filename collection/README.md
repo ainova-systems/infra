@@ -27,6 +27,7 @@ are the [infra packs](../packs/README.md) in this repository.
 | `dev_workstation` | Per coding account: workspace, SSH login keys, Git identity, pinned toolchain and tools, forge CLI with a scope-token wrapper, Intelligence CLI with a pinned or channel update timer, per-scope Git credentials for any HTTPS forge | `dev_workstation_accounts`, `dev_workstation_extra_packages`, `dev_workstation_npm_tools` |
 | `agent_workstation` | Per account: pinned (or externally owned) coding-agent CLIs, terminal tools, Herdr, shared browser for automation, hidden-input credential and service-token helper | `agent_workstation_accounts`, `agent_workstation_tools`, `agent_workstation_coding_cli_mode` |
 | `coding_agent_updates` | Coding-agent CLIs on a vendor release channel for listed accounts, updated on a timer without restarting sessions; digest or signed-repository verified, unpacked and tested as `nobody` | `coding_agent_updates_accounts`, `coding_agent_updates_channel`, `coding_agent_updates_interval_hours` |
+| `operator_runtime` | Per account and project: the Operator runtime as the user service `operator@<project>` with its environment file and lingering, around a CLI the account installs itself or a user timer keeps on an npm dist-tag without downgrading a local build | `operator_runtime_instances`, `operator_runtime_update_mode`, `operator_runtime_path` |
 
 Each role documents every variable in `defaults/main.yml` and its own `README.md`. A forge-specific role carries
 the forge in its name; every other name is forge-neutral.

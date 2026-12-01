@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: operator_runtime
+  namespace: ainova
+  author: Ainova Systems
+  description: The Operator runtime as a systemd user service per coding account and project, around a CLI the account installs itself
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+        - noble
+  galaxy_tags: [workstation, development, agents, operator]
+# The accounts come from dev_workstation and the CLIs the jobs call from coding_agent_updates or agent_workstation;
+# apply those first.
+dependencies: []
