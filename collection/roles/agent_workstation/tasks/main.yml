@@ -135,6 +135,17 @@
     quiet: true
   when: agent_workstation_herdr_service or agent_workstation_herdr_integrations | length > 0
 
+- name: Assert Herdr environment files are absolute paths
+  ansible.builtin.assert:
+    that:
+      - agent_workstation_herdr_environment_files is sequence
+      - agent_workstation_herdr_environment_files is not string
+      - >-
+        agent_workstation_herdr_environment_files | map('string')
+        | reject('match', '^/[A-Za-z0-9_./-]+$') | list | length == 0
+    fail_msg: agent_workstation_herdr_environment_files is a list of absolute paths of letters, digits, '_', '.', '/' and '-'
+    quiet: true
+
 - name: Read coding accounts
   ansible.builtin.getent:
     database: passwd

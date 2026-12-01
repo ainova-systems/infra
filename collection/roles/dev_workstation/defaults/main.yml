@@ -97,8 +97,9 @@ dev_workstation_node_key_fingerprints:
 dev_workstation_corepack_version: 0.36.0
 dev_workstation_pnpm_fallback_version: 9.15.9
 
-# GitHub CLI from its signed repository, exact version, held. The role never logs it in.
-dev_workstation_gh_version: 2.102.0
+# GitHub CLI from its signed repository, exact version, held. The role never logs it in. The repository serves only
+# its newest release, so this pin follows each gh release: an older pin no longer installs on a fresh host.
+dev_workstation_gh_version: 2.106.0
 # Root-owned wrapper at dev_workstation_gh_wrapper_path (ahead of /usr/bin/gh on PATH): it hands gh the token
 # the account stored for its gh scope (agent-auth <scope>), in gh's own environment only; no global token
 # variable and no gh login file (the preflight still refuses ~/.config/gh/hosts.yml). false: plain gh, and a

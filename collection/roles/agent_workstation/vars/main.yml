@@ -73,6 +73,11 @@ agent_workstation__workspace_of: >-
 agent_workstation__herdr_workdir: >-
   {{ agent_workstation__workspace_of[agent_workstation__account.name] | default('', true)
      or agent_workstation_herdr_working_directory }}
+# Listed environment files the loaded Herdr unit does not load, from the registered output of `systemctl show
+# --property=EnvironmentFiles --value`: one `<path> (ignore_errors=yes|no)` line per file the unit loads.
+agent_workstation__herdr_env_missing: >-
+  {{ agent_workstation_herdr_environment_files
+     | difference(agent_workstation__check_herdr_env.stdout_lines | map('split', ' ') | map('first') | list) }}
 
 # Service tokens per account: agent_workstation_service_tokens plus the account's own entries.
 agent_workstation__service_tokens_of: >-

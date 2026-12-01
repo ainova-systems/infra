@@ -100,6 +100,7 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_herdr_working_directory` | `%h` | Service working directory of an account without a workspace. Herdr starts in the account's `workspace`, or else in its `dev_workstation_accounts` entry's `workspace` |
 | `agent_workstation_herdr_path` | `~/.local/bin`, `~/.dotnet/tools`, system | Service `PATH` |
 | `agent_workstation_herdr_rootless_docker` | `true` | Export `DOCKER_HOST` for the account's rootless engine |
+| `agent_workstation_herdr_environment_files` | `toolchain.env` in `dev_workstation_config_dir` (`/etc/dev-workstation` when unset) | Absolute paths of environment files the service loads, each optional. Agents started by Herdr run in non-login shells that never read `/etc/profile.d`, so this is how `dev_workstation`'s toolchain environment reaches them. A running console reads a change at its next restart; the check fails while the loaded unit lacks a listed file |
 | `agent_workstation_herdr_integrations` | `[claude, codex, cursor, opencode]` | Integrations installed when not current; their CLIs come from this role (`pinned`) or the account's `PATH` (`external`); set `[]` when Herdr is disabled |
 | `agent_workstation_herdr_config` | onboarding off, resume agents | Written only when absent |
 | `agent_workstation_fresh_defaults` | `{}` | Fresh preferences added under existing ones; the account's values win |
