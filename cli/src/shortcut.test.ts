@@ -55,11 +55,34 @@ test('never replaces an unmanaged dev, ui or project command, but leaves similar
     'function Local:ops { }',
     'function private:ops { }',
     'filter ops { $_ }',
+    // Values with spaces or parentheses before -Name, abbreviated parameters, lists and continued lines.
+    "Set-Alias -Description 'my tool' -Name ops -Value x",
+    "Set-Alias -Value 'C:/Program Files/x.exe' -Name ops",
+    'Set-Alias -Value "C:\\Program Files\\x.exe" -Name ops',
+    'Set-Alias -Value (Get-Command x) -Name ops',
+    'Set-Alias -Value $(Get-Command (Get-Item x).Name) ops',
+    'Set-Alias -Description "say ""hi"" (twice)" -N OPS x',
+    'Set-Alias -Option ReadOnly, AllScope ops x',
+    'Set-Alias -Confirm:$false -Name: ops x',
+    'Set-Alias -Description `\r\n  "tool" -Name ops x',
+    'if ($env:WORK) { Set-Alias ops x }',
   ]) {
     assert.throws(() => withShortcut(`${definition}\r\n`, [OPS]), /unmanaged ops command/, definition);
   }
   // An alias pointing at the name, a description holding it, or a longer name defines nothing of that name.
-  for (const other of ['Set-Alias -Name o -Value ops', 'Set-Alias o ops', 'Set-Alias -Description "my ops" -Name o -Value x', "Set-Alias -Name 'ops-log' x", 'function personal:ops-log { }', 'personal ops']) {
+  for (const other of [
+    'Set-Alias -Name o -Value ops',
+    'Set-Alias o ops',
+    'Set-Alias -Name o ops',
+    'Set-Alias -Description "my ops" -Name o -Value x',
+    'Set-Alias -Description "my ops tool" -Name o -Value x',
+    "Set-Alias -Description 'ops (local)' -Value x -Name o",
+    'Set-Alias -Value (Get-Command ops) o',
+    'Set-Alias o x # not ops',
+    "Set-Alias -Name 'ops-log' x",
+    'function personal:ops-log { }',
+    'personal ops',
+  ]) {
     assert.equal(withShortcut(`${other}\r\n`, [OPS]), `${other}\r\n${BLOCKS}${command('demo', 'ops', 'demo1')}`, other);
   }
   assert.equal(withShortcut('function dev-notes { code ~/notes }\r\nfunction ops-log {}\r\n', [OPS]), `function dev-notes { code ~/notes }\r\nfunction ops-log {}\r\n${BLOCKS}${command('demo', 'ops', 'demo1')}`);

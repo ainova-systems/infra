@@ -32,7 +32,7 @@ type Targets = Record<string, Record<string, unknown>>;
 
 test('a connect target names its loopback UIs and the command that opens them', () => {
   const raw = base();
-  Object.assign((raw.connect as Targets).demo2!, { ui: { gatus: 5380, tomis: 5080 }, command: 'ops' });
+  Object.assign((raw.connect as Targets).demo2!, { ui: { gatus: 5380, app: 5080 }, command: 'ops' });
   (raw.connect as Targets).demo3 = { host: 'demo-staging-01', account: 'viewer', ui: { status: 5390 } };
   const manifest = parseManifest(raw);
   assert.deepEqual(manifest.connect[1], {
@@ -42,7 +42,7 @@ test('a connect target names its loopback UIs and the command that opens them', 
     direct: false,
     ui: [
       { name: 'gatus', port: 5380 },
-      { name: 'tomis', port: 5080 },
+      { name: 'app', port: 5080 },
     ],
     command: 'ops',
   });
@@ -53,8 +53,8 @@ test('a connect target names its loopback UIs and the command that opens them', 
 test('a UI port is a port, and the refusal names the entry', () => {
   for (const port of ['abc', 70000, 0, 53.5, '5380']) {
     const raw = base();
-    (raw.connect as Targets).demo2!.ui = { gatus: 5380, tomis: port };
-    assert.throws(() => parseManifest(raw), (error: Error) => error.message.includes(`connect.demo2.ui.tomis: ${JSON.stringify(port)} is not a port (1-65535)`), String(port));
+    (raw.connect as Targets).demo2!.ui = { gatus: 5380, app: port };
+    assert.throws(() => parseManifest(raw), (error: Error) => error.message.includes(`connect.demo2.ui.app: ${JSON.stringify(port)} is not a port (1-65535)`), String(port));
   }
   const raw = base();
   (raw.connect as Targets).demo2!.ui = { Gatus: 5380 };

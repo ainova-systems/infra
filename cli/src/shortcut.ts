@@ -53,17 +53,107 @@ function commandBlock(project: string, command: Shortcut): string {
   return `${start}\r\nfunction global:${command.name} { infra connect ${command.target} ui --project ${project} @args }\r\n${end}\r\n`;
 }
 
+const ALIAS = /(?<![\w-])(?:Set-Alias|New-Alias|sal|nal)(?![\w-])/gi;
+/** Parameters of the alias commands that take no value; a prefix shared with a parameter that takes one is not one. */
+const SWITCHES = ['force', 'passthru', 'whatif', 'confirm', 'verbose', 'debug'];
+const SWITCH_ALIASES = ['vb', 'db', 'wi', 'cf'];
+const VALUED = ['name', 'value', 'description', 'option', 'scope'];
+
+/** The index after the quoted string that starts at `from`: '' in single quotes, "" and a backtick escape in double. */
+function quoteEnd(text: string, from: number): number {
+  const quote = text[from]!;
+  for (let i = from + 1; i < text.length; i++) {
+    if (quote === '"' && text[i] === '`') i++;
+    else if (text[i] === quote) {
+      if (text[i + 1] !== quote) return i + 1;
+      i++;
+    }
+  }
+  return text.length;
+}
+
+/** The index after the parenthesized or braced group that starts at `from`, quotes and nested groups included. */
+function groupEnd(text: string, from: number): number {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "'" || c === '"') i = quoteEnd(text, i) - 1;
+    else if (c === '(' || c === '{') depth++;
+    else if ((c === ')' || c === '}') && --depth === 0) return i + 1;
+  }
+  return text.length;
+}
+
+/**
+ * The arguments of the command whose name ends at `from`, to the end of its statement, read as PowerShell reads them:
+ * a quoted string or a parenthesized or braced group belongs to the argument it is part of, a comma joins the values of
+ * one argument, and a backtick at the end of a line continues the statement.
+ */
+function commandArguments(text: string, from: number): string[] {
+  const args: string[] = [];
+  let current = '';
+  let i = from;
+  while (i < text.length) {
+    const c = text[i]!;
+    const continuation = c === '`' && /^`\r?\n/.test(text.slice(i, i + 3));
+    if (c === ' ' || c === '\t' || continuation) {
+      if (current !== '' && !current.endsWith(',')) {
+        args.push(current);
+        current = '';
+      }
+      i += continuation ? (text[i + 1] === '\r' ? 3 : 2) : 1;
+    } else if (c === '\r' || c === '\n' || c === ';' || c === '|' || c === '&' || c === ')' || c === '}' || (c === '#' && current === '')) {
+      break;
+    } else if (c === ',' && current === '' && args.length > 0) {
+      current = `${args.pop()!},`;
+      i++;
+    } else {
+      const end = c === "'" || c === '"' ? quoteEnd(text, i) : c === '(' || c === '{' ? groupEnd(text, i) : i + 1;
+      current += text.slice(i, end);
+      i = end;
+    }
+  }
+  if (current !== '') args.push(current);
+  return args;
+}
+
+/** The value a quoted or bare argument stands for. */
+function unquote(argument: string): string {
+  if (argument.length > 1 && argument.startsWith("'") && argument.endsWith("'")) return argument.slice(1, -1).replace(/''/g, "'");
+  if (argument.length > 1 && argument.startsWith('"') && argument.endsWith('"')) return argument.slice(1, -1).replace(/`(.)/g, '$1').replace(/""/g, '"');
+  return argument;
+}
+
+/** The name an alias command's arguments define: -Name (any prefix of it), else the first positional argument. */
+function aliasName(args: string[]): string | undefined {
+  let named: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const parameter = /^-([a-z]\w*)(:?)([\s\S]*)$/i.exec(args[i]!);
+    if (!parameter) {
+      positional.push(args[i]!);
+      continue;
+    }
+    const key = parameter[1]!.toLowerCase();
+    const switched = SWITCH_ALIASES.includes(key) || (SWITCHES.some((item) => item.startsWith(key)) && !VALUED.some((item) => item.startsWith(key)));
+    let value: string | undefined;
+    if (parameter[2]) value = parameter[3] !== '' ? parameter[3] : args[++i];
+    else if (!switched) value = args[++i];
+    if ('name'.startsWith(key)) named = value;
+  }
+  const name = named ?? positional[0];
+  return name === undefined ? undefined : unquote(name);
+}
+
 /**
  * Whether the text defines a function, a filter or an alias of that name: in any scope, the name quoted or not, and
- * -Name anywhere among the alias parameters. An alias wins over a function of the same name, so missing one would
- * leave the installed command shadowed.
+ * -Name anywhere among the alias parameters, whatever values with spaces or parentheses come before it. An alias wins
+ * over a function of the same name, so missing one would leave the installed command shadowed.
  */
 function defines(text: string, name: string): boolean {
-  const word = escape(name);
-  const fn = new RegExp(`(?<![\\w-])(?:function|filter)[ \\t]+(?:(?:global|script|local|private):)?${word}(?![\\w-])`, 'im');
-  const parameter = `-(?:Force|PassThru|WhatIf|Confirm)|-\\w+(?::|[ \\t]+)[^\\s-]\\S*`;
-  const alias = new RegExp(`(?<![\\w-])(?:Set-Alias|New-Alias|sal|nal)(?:[ \\t]+(?:${parameter}))*?[ \\t]+(?:-Name(?::|[ \\t]+))?(['"]?)${word}\\1(?=[\\s;]|$)`, 'im');
-  return fn.test(text) || alias.test(text);
+  const fn = new RegExp(`(?<![\\w-])(?:function|filter)[ \\t]+(?:(?:global|script|local|private):)?${escape(name)}(?![\\w-])`, 'im');
+  if (fn.test(text)) return true;
+  return [...text.matchAll(ALIAS)].some((match) => aliasName(commandArguments(text, match.index + match[0].length))?.toLowerCase() === name.toLowerCase());
 }
 
 /** Replaces the block in place, or appends it after the profile's text. */
