@@ -27,7 +27,7 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 | Pinned, digest-verified downloads | `get_url` with `sha256:`; a failed digest leaves nothing installed |
 | Never execute a download as root | Extraction (`tar`, `dpkg-deb -x`) and the `--version` probe run as `nobody`; deb maintainer scripts never run |
 | Immutable installs | Versioned root-owned directories with a `.sha256` marker; a directory without a matching marker stops the run |
-| Live sessions survive | New versions install beside old ones; wrappers and links switch; a running Herdr console is never restarted |
+| Live sessions survive | New versions install beside old ones; wrappers and links switch; a running Herdr console is never restarted; the Herdr unit sets `OOMPolicy=continue`, so a process the kernel kills for memory ends alone instead of systemd stopping the console with every session in it |
 | Unprivileged accounts | Run fails if an account is root or can run `sudo`; no variable turns this off |
 | No foreign or linked paths | Account directories, links and managed files are checked for type, owner and symlinks before writes; writes into a home run as that account |
 | Browser sandbox kept | Chrome root-owned, nothing writable below it, AppArmor profile checked when AppArmor is on |
