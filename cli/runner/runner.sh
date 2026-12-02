@@ -113,12 +113,18 @@ if [ ! -f "$venv/.complete" ]; then
   touch "$venv/.complete"
 fi
 
-# Dependency collections, one directory per requirements.yml; ainova.infra linked from the source.
+# Dependency collections, one directory per requirements.yml; ainova.infra linked from the source. Galaxy skips a
+# collection it finds anywhere on its search path, and Ansible's default paths may already hold the pinned versions
+# (the control container) while the run below searches only the cache: the install searches only its target.
 deps=$cache/collections/deps-$(hash12 "$collection/requirements.yml")
-if [ ! -d "$deps/ansible_collections" ]; then
+if [ ! -f "$deps/.complete" ]; then
   rm -rf "$deps.partial"
   mkdir -p "$(dirname "$deps")"
-  "$venv/bin/ansible-galaxy" collection install -r "$collection/requirements.yml" -p "$deps.partial" >/dev/null
+  note "installing the pinned collections into $deps"
+  ANSIBLE_COLLECTIONS_PATH=$deps.partial "$venv/bin/ansible-galaxy" collection install -r "$collection/requirements.yml" -p "$deps.partial" >/dev/null
+  [ -n "$(ls -A "$deps.partial/ansible_collections" 2>/dev/null)" ] || die "ansible-galaxy installed no collections into $deps.partial"
+  touch "$deps.partial/.complete"
+  rm -rf "$deps"
   mv "$deps.partial" "$deps"
 fi
 own=$cache/collections/ainova-$source_key

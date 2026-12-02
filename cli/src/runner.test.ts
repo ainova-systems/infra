@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -185,5 +186,150 @@ test('trust of a changed key names only the previous key of its type and still r
     assert.equal(result.code, 0, result.stderr);
     assert.ok(result.stderr.includes(`changed from ${keyFingerprint(old)} to ${keyFingerprint(line)};`), result.stderr);
     assert.equal(readFileSync(known, 'utf8'), [...rest, line, ''].join('\n'));
+  });
+});
+
+/** The stand-in source's pinned dependency collections, as their directories under ansible_collections/. */
+const PINNED = ['example/one', 'example/two'];
+
+/** A path as the runner's bash names it: /c/... in Git Bash, so a colon-separated list splits as on Linux. */
+const bashPath = (path: string): string => (isWindows ? posix(path).replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`) : path);
+const hash12 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+/**
+ * ansible-galaxy as the runner calls it, `collection install -r <requirements> -p <target>`: it creates
+ * <target>/ansible_collections, then installs each pinned collection it does not find on its search path - the target,
+ * then ANSIBLE_COLLECTIONS_PATH, or Ansible's default paths when that is unset - and logs the call.
+ */
+const GALAXY = `#!/bin/sh
+while [ $# -gt 0 ]; do case $1 in -r) requirements=$2; shift;; -p) target=$2; shift;; esac; shift; done
+echo install >> "\${0%/*}/galaxy.log"
+mkdir -p "$target/ansible_collections"
+[ -z "\${STUB_GALAXY_INSTALLS_NOTHING:-}" ] || exit 0
+search="$target:\${ANSIBLE_COLLECTIONS_PATH-$HOME/.ansible/collections:/usr/share/ansible/collections}"
+for name in $(sed -n 's/^ *- name: *//p' "$requirements" | tr . /); do
+  found=
+  IFS=:
+  for root in $search; do [ ! -d "$root/ansible_collections/$name" ] || found=1; done
+  unset IFS
+  [ -n "$found" ] || mkdir -p "$target/ansible_collections/$name"
+done
+`;
+
+/** ansible-playbook as a run calls it: it logs ANSIBLE_COLLECTIONS_PATH and fails unless every pinned collection resolves there. */
+const PLAYBOOK = `#!/bin/sh
+printf '%s\\n' "$ANSIBLE_COLLECTIONS_PATH" >> "\${0%/*}/playbook.log"
+for name in ${PINNED.join(' ')}; do
+  found=
+  IFS=:
+  for root in $ANSIBLE_COLLECTIONS_PATH; do [ ! -d "$root/ansible_collections/$name" ] || found=1; done
+  unset IFS
+  [ -n "$found" ] || { echo "couldn't resolve $name" >&2; exit 1; }
+done
+`;
+
+interface Collections {
+  /** The run's HOME, whose ~/.ansible/collections is one of Ansible's default collection paths. */
+  home: string;
+  /** The runner's cache of the pinned collections. */
+  deps: string;
+  /** The ANSIBLE_COLLECTIONS_PATH a run must get: ainova.infra, then the cache, and nothing else. */
+  path: string;
+  syntax: (env?: Record<string, string>) => Trust;
+  installs: () => number;
+  runs: () => string[];
+}
+
+/**
+ * A stand-in source checkout pinning two collections, and a cache whose virtualenv is complete with the stubs above:
+ * the runner's syntax mode runs against them, so nothing is downloaded and no host is reached.
+ */
+function withCollections(run: (collections: Collections) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'infra-runner-'));
+  const source = join(dir, 'source');
+  mkdirSync(join(source, 'collection'), { recursive: true });
+  const requirements = '# stand-in toolchain\n';
+  const pins = `---\ncollections:\n${PINNED.map((name) => `  - name: ${name.replace('/', '.')}\n    version: 1.0.0\n`).join('')}`;
+  writeFileSync(join(source, 'collection', 'galaxy.yml'), 'namespace: ainova\nname: infra\n');
+  writeFileSync(join(source, 'collection', 'requirements.txt'), requirements);
+  writeFileSync(join(source, 'collection', 'requirements.yml'), pins);
+  const cache = join(dir, 'cache');
+  const venv = join(cache, `venv-${hash12(requirements)}`);
+  mkdirSync(join(venv, 'bin'), { recursive: true });
+  writeFileSync(join(venv, '.complete'), '');
+  writeFileSync(join(venv, 'bin', 'ansible-galaxy'), GALAXY, { mode: 0o755 });
+  writeFileSync(join(venv, 'bin', 'ansible-playbook'), PLAYBOOK, { mode: 0o755 });
+  const bundle = join(dir, 'bundle');
+  mkdirSync(bundle);
+  writeFileSync(join(bundle, 'site.yml'), '---\n');
+  writeFileSync(join(bundle, 'project-playbooks.txt'), '');
+  mkdirSync(join(dir, 'ansible'));
+  const home = join(dir, 'home');
+  mkdirSync(home);
+  const collections = `${bashPath(cache)}/collections`;
+  const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+  try {
+    run({
+      home,
+      deps: join(cache, 'collections', `deps-${hash12(pins)}`),
+      path: `${collections}/ainova-dev-${hash12(bashPath(source))}:${collections}/deps-${hash12(pins)}`,
+      syntax: (extra = {}) => {
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          HOME: bashPath(home),
+          INFRA_NO_BROWSER: '1',
+          INFRA_MODE: 'syntax',
+          INFRA_CACHE: bashPath(cache),
+          INFRA_SOURCE_DIR: bashPath(source),
+          INFRA_BUNDLE: bashPath(bundle),
+          INFRA_ANSIBLE_DIR: bashPath(join(dir, 'ansible')),
+          ...extra,
+        };
+        delete env.ANSIBLE_COLLECTIONS_PATH;
+        const result = spawnSync('bash', [posix(RUNNER)], { encoding: 'utf8', env });
+        return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+      },
+      installs: () => lines(join(venv, 'bin', 'galaxy.log')).length,
+      runs: () => lines(join(venv, 'bin', 'playbook.log')),
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the runner installs the pinned collections into its cache once, even when Ansible's default paths hold them, and runs against the cache alone", { skip }, () => {
+  for (const preinstalled of [true, false]) {
+    withCollections(({ home, deps, path, syntax, installs, runs }) => {
+      if (preinstalled) for (const name of PINNED) mkdirSync(join(home, '.ansible', 'collections', 'ansible_collections', name), { recursive: true });
+      const first = syntax();
+      assert.equal(first.code, 0, first.stderr);
+      assert.ok(first.stderr.includes('installing the pinned collections into '), first.stderr);
+      const second = syntax();
+      assert.equal(second.code, 0, second.stderr);
+      assert.equal(installs(), 1, 'the second run installed the collections again');
+      for (const name of PINNED) assert.ok(existsSync(join(deps, 'ansible_collections', name)), `${name} is not in the cache`);
+      assert.deepEqual(runs(), [path, path]);
+    });
+  }
+});
+
+test('the runner installs the collections again into a cache an earlier version left without them', { skip }, () => {
+  withCollections(({ home, deps, syntax, installs }) => {
+    for (const name of PINNED) mkdirSync(join(home, '.ansible', 'collections', 'ansible_collections', name), { recursive: true });
+    mkdirSync(join(deps, 'ansible_collections'), { recursive: true });
+    const result = syntax();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(installs(), 1);
+    for (const name of PINNED) assert.ok(existsSync(join(deps, 'ansible_collections', name)), `${name} is not in the cache`);
+  });
+});
+
+test('the runner stops before any run, and keeps no cache, when ansible-galaxy installs no collection', { skip }, () => {
+  withCollections(({ deps, syntax, runs }) => {
+    const result = syntax({ STUB_GALAXY_INSTALLS_NOTHING: '1' });
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /ansible-galaxy installed no collections into .*\.partial/);
+    assert.equal(existsSync(deps), false);
+    assert.deepEqual(runs(), []);
   });
 });
