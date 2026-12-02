@@ -6,7 +6,8 @@
 # - no `latest` versions or image tags and no Ansible Vault payloads in tracked content.
 # - requirements.yml installs, tests/all-roles.yml passes `ansible-playbook --syntax-check`,
 #   tests/local-probes.yml runs the check probes on the control node, tests/check-mode-probes.yml runs
-#   role tasks under --check, and ansible-lint passes.
+#   role tasks under --check, tests/hook-probes.yml runs the CLI's before and after hooks under the tag
+#   filters of a role-limited and a full apply, and ansible-lint passes.
 # Needs ansible-core and ansible-lint (or the control container). Scratch goes to .tmp/validate.
 
 set -euo pipefail
@@ -78,6 +79,17 @@ ANSIBLE_ROLES_PATH="$ROOT/tests/roles" ansible-playbook -i localhost, tests/loca
 
 echo "check-mode probes tests/check-mode-probes.yml"
 ansible-playbook -i localhost, --check tests/check-mode-probes.yml >/dev/null
+
+# Each run passes the hook tasks it must leave recorded, in order: `infra apply --role <r>` adds `--tags <r>`.
+echo "hook probes tests/hook-probes.yml"
+hook_probes() {
+    ANSIBLE_ROLES_PATH="$ROOT/tests/roles" ansible-playbook -i localhost, tests/hook-probes.yml \
+        -e "{\"hook_probes_expected\": $1}" "${@:2}" >/dev/null
+}
+hook_probes '["preflight", "preflight nested", "role", "postflight"]' --tags hook_probe
+hook_probes '["preflight", "preflight nested", "postflight"]' --tags b
+hook_probes '["preflight", "preflight nested", "tagged", "tagged nested", "postflight"]' --tags a
+hook_probes '["preflight", "preflight nested", "tagged", "tagged nested", "role", "postflight"]'
 
 echo "ansible-lint"
 ansible-lint

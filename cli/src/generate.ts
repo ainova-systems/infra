@@ -76,10 +76,19 @@ export function ansibleConfig(options: GenerateOptions): string {
   ].join('\n');
 }
 
+/**
+ * A hook as a dynamic include. Tags on a dynamic include select only the include itself, so the hook's tags also go to
+ * every task it includes through `apply`, nested includes too; without them `--tags <role>` filtered the hook's own
+ * tasks out and the hook did nothing on a role-limited apply.
+ */
 function hookTask(project: Project, hook: Host['before'][number]): Record<string, unknown> {
   return {
     name: `${hook.role} ${hook.tasksFrom}`,
-    'ansible.builtin.include_role': { name: qualifyRole(project, hook.role), tasks_from: hook.tasksFrom },
+    'ansible.builtin.include_role': {
+      name: qualifyRole(project, hook.role),
+      tasks_from: hook.tasksFrom,
+      apply: { tags: hook.tags },
+    },
     tags: hook.tags,
   };
 }

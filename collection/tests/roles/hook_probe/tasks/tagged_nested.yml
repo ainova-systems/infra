@@ -1,0 +1,4 @@
+---
+- name: Record the nested tagged task
+  ansible.builtin.set_fact:
+    hook_probe_ran: "{{ hook_probe_ran | default([]) + ['tagged nested'] }}"
