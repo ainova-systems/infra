@@ -142,6 +142,28 @@
         quiet: true
       when: agent_workstation_herdr_service
 
+    # The loaded unit: a daemon reload applies it to the running console without a restart.
+    - name: Read the out-of-memory policy of the Herdr unit of {{ agent_workstation__check_name }}
+      ansible.builtin.command:
+        argv: [systemctl, --user, show, --property=OOMPolicy, --value, herdr.service]
+      environment:
+        XDG_RUNTIME_DIR: /run/user/{{ agent_workstation__check_uid }}
+      register: agent_workstation__check_herdr_oom
+      changed_when: false
+      check_mode: false
+      when: agent_workstation_herdr_service
+
+    - name: Check the out-of-memory policy of the Herdr unit of {{ agent_workstation__check_name }}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__check_herdr_oom.stdout | trim == 'continue'
+        fail_msg: >-
+          the Herdr unit of {{ agent_workstation__check_name }} has OOMPolicy
+          {{ agent_workstation__check_herdr_oom.stdout | trim }}, so one process killed for memory stops every
+          session; re-apply, which reloads the unit without restarting the console
+        quiet: true
+      when: agent_workstation_herdr_service
+
     - name: Read Herdr integrations of {{ agent_workstation__check_name }}
       ansible.builtin.command:
         argv: ["{{ agent_workstation__check_home }}/.local/bin/herdr", integration, status]

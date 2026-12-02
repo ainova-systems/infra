@@ -643,6 +643,15 @@
             == ['EnvironmentFile=-/etc/dev-workstation/toolchain.env']
         fail_msg: "{{ local_probes_herdr_unit }}"
 
+    - name: Assert the Herdr unit keeps the console when the kernel kills one of its processes for memory
+      vars:
+        agent_workstation__account: {name: gamma}
+        local_probes_herdr_unit: "{{ lookup('ansible.builtin.template', '../roles/agent_workstation/templates/herdr.service.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_herdr_unit.splitlines() | select('match', '^OOMPolicy=') | list == ['OOMPolicy=continue']
+        fail_msg: "{{ local_probes_herdr_unit }}"
+
     - name: Assert the Herdr unit loads no environment file when none is declared
       vars:
         agent_workstation__account: {name: gamma}
