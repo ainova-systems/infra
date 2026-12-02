@@ -1,0 +1,209 @@
+---
+# Apply. Idempotent and fail-closed: inputs, the token owner, the journal and the Docker socket are verified before the
+# first change. The configuration and the service drop-in exist before the package: its postinst restarts the service
+# with /etc/otelcol-contrib/config.yaml, so the service never starts with the upstream example, which listens on every
+# interface. Ansible never reads or writes the ingest token: the owner stores it with the token command.
+
+- name: Validate host and inputs
+  ansible.builtin.include_tasks: assert.yml
+
+- name: Read the token owner
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ host_collector_token_owner }}"]
+  register: host_collector__owner
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the persistent journal directory
+  ansible.builtin.stat:
+    path: "{{ host_collector__journal_dir }}"
+    get_checksum: false
+  register: host_collector__journal_stat
+
+- name: Read the Docker socket
+  ansible.builtin.stat:
+    path: "{{ host_collector_docker_socket }}"
+    get_checksum: false
+  register: host_collector__docker_socket_stat
+
+- name: Assert the token owner, the journal and the Docker socket
+  ansible.builtin.assert:
+    that:
+      - host_collector__owner.rc == 0
+      - not host_collector_journal or host_collector__journal_stat.stat.isdir | default(false)
+      - not host_collector_docker_stats or host_collector__docker_socket_stat.stat.issock | default(false)
+      - not host_collector_docker_stats or host_collector__docker_socket_stat.stat.gid | default(0) != 0
+    fail_msg: >-
+      host_collector needs the account {{ host_collector_token_owner }} to own the token; with the journal on, the
+      persistent journal {{ host_collector__journal_dir }}; and with Docker stats on, a socket at
+      {{ host_collector_docker_socket }} whose group is not root (the collector joins that group).
+    quiet: true
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: "{{ host_collector__config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Read the token directory
+  ansible.builtin.stat:
+    path: "{{ host_collector_token_file | dirname }}"
+    get_checksum: false
+  register: host_collector__token_dir
+
+# Only when missing: the default lives in the configuration directory, which the collector must keep reading.
+- name: Create the token directory
+  ansible.builtin.file:
+    path: "{{ host_collector_token_file | dirname }}"
+    state: directory
+    owner: "{{ host_collector_token_owner }}"
+    group: "{{ host_collector__owner.stdout.split(':')[3] }}"
+    mode: "0700"
+  when:
+    - not host_collector__token_dir.stat.exists
+    - host_collector_token_file | dirname != host_collector__config_dir
+
+- name: Read the token command directory
+  ansible.builtin.stat:
+    path: "{{ host_collector_token_command | dirname }}"
+    get_checksum: false
+  register: host_collector__command_dir
+
+- name: Create the token command directory
+  ansible.builtin.file:
+    path: "{{ host_collector_token_command | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: not host_collector__command_dir.stat.exists
+
+- name: Install the token command
+  ansible.builtin.template:
+    src: host-collector-token.sh.j2
+    dest: "{{ host_collector_token_command }}"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the collector configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ host_collector__config }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the host collector
+
+- name: Create the service drop-in directory
+  ansible.builtin.file:
+    path: "{{ host_collector__dropin_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Load the token file and cap memory
+  ansible.builtin.template:
+    src: host-collector.conf.j2
+    dest: "{{ host_collector__dropin }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the host collector
+
+- name: Create the package cache directory
+  ansible.builtin.file:
+    path: "{{ host_collector__cache_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Read the cached package
+  ansible.builtin.stat:
+    path: "{{ host_collector__deb }}"
+    get_checksum: false
+  register: host_collector__cached
+
+- name: Report the dry run of a first install
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ host_collector_url }}, verify sha256 {{ host_collector_sha256 }}, install otelcol-contrib
+      {{ host_collector_version }}, set the groups of {{ host_collector__account }} and start {{ host_collector__service }}
+  when: host_collector__install_pending | bool
+
+- name: Install the collector and set its groups
+  when: not host_collector__install_pending | bool
+  block:
+    - name: Download the pinned package
+      ansible.builtin.get_url:
+        url: "{{ host_collector_url }}"
+        dest: "{{ host_collector__deb }}"
+        checksum: "sha256:{{ host_collector_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # dpkg keeps the configuration written above (force-confold, the apt module's default); a pin moved back
+    # downgrades.
+    - name: Install the pinned package
+      ansible.builtin.apt:
+        deb: "{{ host_collector__deb }}"
+        allow_downgrade: true
+
+    # Each release is over 100 MB; only the pinned one stays cached.
+    - name: Find the packages of other versions in the cache
+      ansible.builtin.find:
+        paths: "{{ host_collector__cache_dir }}"
+        patterns: ["otelcol-contrib_*_linux_amd64.deb"]
+        excludes: ["{{ host_collector__deb | basename }}"]
+      register: host_collector__stale
+
+    - name: Remove the packages of other versions from the cache
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ host_collector__stale.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Read the collector account's groups
+      ansible.builtin.command:
+        argv: [id, -nG, "{{ host_collector__account }}"]
+      register: host_collector__id_groups
+      changed_when: false
+      failed_when: host_collector__id_groups.rc != 0 and not ansible_check_mode
+      check_mode: false
+
+    - name: Read the collector account's primary group
+      ansible.builtin.command:
+        argv: [id, -gn, "{{ host_collector__account }}"]
+      register: host_collector__id_primary
+      changed_when: false
+      failed_when: host_collector__id_primary.rc != 0 and not ansible_check_mode
+      check_mode: false
+
+    # The journal group with the journal on, the socket's group with Docker stats on; either is taken away again when
+    # its setting is off. Other groups are kept.
+    - name: Set the collector account's groups
+      ansible.builtin.user:
+        name: "{{ host_collector__account }}"
+        groups: "{{ host_collector__groups_now | difference(host_collector__groups_unwanted) | union(host_collector__groups_wanted) }}"
+        append: false
+      notify: Restart the host collector
+      when: host_collector__id_groups.rc == 0
+
+- name: Apply a changed configuration, drop-in or group
+  ansible.builtin.meta: flush_handlers
+
+- name: Run the collector
+  ansible.builtin.systemd_service:
+    name: "{{ host_collector__service }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not host_collector__install_pending | bool

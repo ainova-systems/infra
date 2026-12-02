@@ -1,0 +1,51 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system and architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['26.04', '24.04']
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: host_collector supports Ubuntu 26.04 and 24.04 on x86_64 with systemd only (the pinned .deb is amd64).
+    quiet: true
+
+- name: Assert host_collector inputs
+  ansible.builtin.assert:
+    that:
+      - host_collector_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
+      - host_collector_sha256 is match('^[a-f0-9]{64}$')
+      - host_collector_url is match('^https://[^\s]+\.deb$')
+      # https to any host, plain http only to loopback; no credentials, query or trailing slash in the URL.
+      - >-
+        host_collector_endpoint is match('^(https://[^\s/?#@]+|http://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?)(/[^\s?#]*[^\s/?#])?$')
+      - host_collector_username is match('^[^\s:]+@[^\s:]+$')
+      - host_collector_token_file is match('^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$')
+      - host_collector_token_owner is match('^[a-z_][a-z0-9_-]{0,31}$')
+      # The configuration directory stays root's: another owner keeps the token in a directory of its own.
+      - host_collector_token_owner == 'root' or host_collector_token_file | dirname != '/etc/otelcol-contrib'
+      - host_collector_token_command is match('^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$')
+      - host_collector_metrics_interval is match('^[1-9][0-9]*(s|m|h)$')
+      - host_collector_journal is boolean
+      - host_collector_journal_priority in ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug']
+      - not host_collector_journal or host_collector_log_stream is match('^[a-z0-9_]+$')
+      - host_collector_docker_stats is boolean
+      - host_collector_docker_socket is match('^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$')
+      - host_collector_resource_attributes is mapping
+      - host_collector_resource_attributes.keys() | reject('match', '^[A-Za-z][A-Za-z0-9_.-]*$') | list | length == 0
+      - host_collector_resource_attributes.values() | reject('string') | list | length == 0
+      - host_collector_resource_attributes.keys() | intersect(['host.name']) | length == 0
+      - host_collector_memory_mib | string is match('^[0-9]+$') and host_collector_memory_mib | int >= 64
+      - host_collector_health_endpoint is match('^(127\.0\.0\.1|\[::1\]):[0-9]{1,5}$')
+      - host_collector_telemetry_endpoint is match('^(127\.0\.0\.1|\[::1\]):[0-9]{1,5}$')
+      - host_collector_health_endpoint | regex_search('[0-9]+$') != host_collector_telemetry_endpoint | regex_search('[0-9]+$')
+    fail_msg: >-
+      host_collector needs an exact version, a 64-hex SHA-256 and an https .deb URL; an endpoint that is https, or http
+      to 127.0.0.1 or [::1], without credentials, query or trailing slash; the service account's login (name@domain);
+      absolute token file, token command and Docker socket paths; an account name as token owner, whose token file lies
+      outside /etc/otelcol-contrib unless it is root; an interval such as
+      30s; true or false for journal and Docker stats; a journal priority name; a log stream of a-z, 0-9 and _ when the
+      journal is on; string resource attributes other than host.name; at least 64 MiB; and health and telemetry
+      endpoints on loopback (127.0.0.1:<port> or [::1]:<port>) with different ports.
+    quiet: true

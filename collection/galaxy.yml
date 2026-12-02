@@ -8,7 +8,7 @@ authors:
 description: >-
   Provider-neutral roles for host baseline, container engine, self-hosted CI runners,
   Compose and Swarm hosts, developer and agent workstations, channel-updated coding-agent CLIs,
-  and read-only host health.
+  host telemetry over OpenTelemetry, and read-only host health.
 license:
   - MIT
 tags:

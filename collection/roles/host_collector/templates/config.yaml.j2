@@ -1,0 +1,102 @@
+# Managed by ainova.infra.host_collector; changes here are overwritten.
+# No receiver listens on a socket: every receiver reads this host locally. Only the health endpoint and the
+# collector's own metrics listen, on loopback.
+extensions:
+  health_check:
+    endpoint: {{ host_collector_health_endpoint | to_json }}
+  # The service account's login from the role, its token from the owner-entered environment file (OTEL_INGEST_TOKEN).
+  basicauth/host_collector:
+    client_auth:
+      username: {{ host_collector_username | to_json }}
+      password: ${env:OTEL_INGEST_TOKEN}
+
+receivers:
+  hostmetrics:
+    collection_interval: {{ host_collector_metrics_interval }}
+    scrapers:
+      cpu: {}
+      load: {}
+      memory: {}
+      paging: {}
+      disk: {}
+      network: {}
+      processes: {}
+      filesystem:
+        exclude_fs_types:
+          fs_types: [autofs, binfmt_misc, bpf, cgroup2, configfs, debugfs, devpts, devtmpfs, fusectl, hugetlbfs, mqueue, nsfs, overlay, proc, pstore, securityfs, squashfs, sysfs, tmpfs, tracefs]
+          match_type: strict
+        exclude_mount_points:
+          mount_points: ["^/(run|sys|proc|dev|snap)(/.*)?$"]
+          match_type: regexp
+{% if host_collector_docker_stats %}
+  docker_stats:
+    endpoint: {{ ('unix://' ~ host_collector_docker_socket) | to_json }}
+    collection_interval: {{ host_collector_metrics_interval }}
+{% endif %}
+{% if host_collector_journal %}
+  journald:
+    directory: {{ host_collector__journal_dir }}
+    priority: {{ host_collector_journal_priority }}
+    start_at: end
+{% endif %}
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: {{ host_collector_memory_mib | int }}
+    spike_limit_mib: {{ host_collector_memory_mib | int // 4 }}
+  resourcedetection:
+    detectors: [system]
+    system:
+      hostname_sources: [os]
+{% if host_collector_resource_attributes %}
+  resource:
+    attributes:
+{% for key, value in host_collector_resource_attributes | dictsort %}
+      - key: {{ key | to_json }}
+        value: {{ value | to_json }}
+        action: upsert
+{% endfor %}
+{% endif %}
+  batch: {}
+
+exporters:
+  {{ host_collector__metrics_exporter }}:
+    endpoint: {{ host_collector_endpoint | to_json }}
+    auth:
+      authenticator: basicauth/host_collector
+{% if host_collector_journal %}
+  {{ host_collector__logs_exporter }}:
+    endpoint: {{ host_collector_endpoint | to_json }}
+    auth:
+      authenticator: basicauth/host_collector
+    headers:
+      stream-name: {{ host_collector_log_stream | to_json }}
+{% endif %}
+
+service:
+  extensions: [health_check, basicauth/host_collector]
+  telemetry:
+    # The collector's own metrics, read by the check: the reader names series as the collector documents them.
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: {{ host_collector__telemetry_host | to_json }}
+                port: {{ host_collector__telemetry_port }}
+                without_scope_info: true
+                without_type_suffix: true
+                without_units: true
+  pipelines:
+    metrics:
+      receivers: [{{ (['hostmetrics'] + (['docker_stats'] if host_collector_docker_stats else [])) | join(', ') }}]
+      processors: [{{ (['memory_limiter', 'resourcedetection'] + (['resource'] if host_collector_resource_attributes else []) + ['batch']) | join(', ') }}]
+      exporters: [{{ host_collector__metrics_exporter }}]
+{% if host_collector_journal %}
+    logs:
+      receivers: [journald]
+      processors: [{{ (['memory_limiter', 'resourcedetection'] + (['resource'] if host_collector_resource_attributes else []) + ['batch']) | join(', ') }}]
+      exporters: [{{ host_collector__logs_exporter }}]
+{% endif %}

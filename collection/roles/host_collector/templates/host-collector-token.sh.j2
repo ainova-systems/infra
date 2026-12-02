@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Managed by ainova.infra.host_collector; changes here are overwritten.
+#
+# Stores the host collector's ingest token and restarts the collector. As root:
+#   sudo {{ host_collector_token_command | basename }}           asks for the token without echo
+#   ... | sudo {{ host_collector_token_command | basename }} --stdin   reads it from a pipe instead
+# The token is never an argument and is never printed or logged. It must be one line of 16 to 1024 characters from
+# A-Z a-z 0-9 + / = . _ ~ -. The token file's owner account writes it to a new 0600 file in the same directory, which
+# is then renamed over the token file, so a reader sees the old token or the new one and never a part.
+set -euo pipefail
+
+token_file={{ host_collector_token_file | quote }}
+token_owner={{ host_collector_token_owner | quote }}
+service={{ host_collector__service | quote }}
+name=${0##*/}
+usage="usage: sudo $name [--stdin]"
+
+fail() {
+  printf '%s: %s\n' "$name" "$1" >&2
+  exit "${2:-1}"
+}
+
+from_stdin=false
+case $# in
+  0) ;;
+  1)
+    case $1 in
+      --stdin) from_stdin=true ;;
+      -h | --help)
+        printf '%s\n' "$usage"
+        exit 0
+        ;;
+      *) fail "takes no token as an argument (if you passed it, it is now in your shell history and the sudo log: rotate it); $usage" 2 ;;
+    esac
+    ;;
+  *) fail "$usage" 2 ;;
+esac
+
+[ "$(id -u)" -eq 0 ] || fail "run it as root: $usage"
+dir=$(dirname -- "$token_file")
+[ -d "$dir" ] || fail "$dir does not exist: apply the host_collector role first"
+getent passwd "$token_owner" >/dev/null || fail "the token owner $token_owner does not exist: apply the host_collector role first"
+
+if [ "$from_stdin" = true ]; then
+  [ ! -t 0 ] || fail "--stdin reads the token from a pipe; at a terminal, run it without --stdin to enter the token hidden" 2
+  token=$(head -c 4096)
+else
+  [ -t 0 ] || fail "standard input is not a terminal: run it at a terminal, or pass --stdin to read the token from a pipe" 2
+  IFS= read -r -s -p "Ingest token for $service (input hidden): " token || true
+  printf '\n' >&2
+fi
+
+case $token in
+  '') fail "no token was entered; nothing was changed" ;;
+  *$'\n'*) fail "the token must be one line; nothing was changed" ;;
+esac
+pattern='^[A-Za-z0-9+/=._~-]{16,1024}$'
+[[ $token =~ $pattern ]] || fail "the token must be 16 to 1024 characters of A-Z a-z 0-9 + / = . _ ~ -; nothing was changed"
+
+# The owner account writes the file itself, so root never creates, changes or renames a path in a directory another
+# account controls, where a link could redirect it.
+writer='umask 077
+tmp=$(mktemp "$1/.ingest-token.XXXXXX") || exit 1
+if cat > "$tmp" && chmod 0600 "$tmp" && mv -fT -- "$tmp" "$2"; then exit 0; fi
+rm -f -- "$tmp"
+exit 1'
+printf 'OTEL_INGEST_TOKEN=%s\n' "$token" | runuser -u "$token_owner" -- /bin/sh -c "$writer" "$name" "$dir" "$token_file" ||
+  fail "could not write $token_file as $token_owner; the previous token, if any, is unchanged"
+unset token
+
+systemctl restart "$service" || fail "stored the token in $token_file, but $service did not restart: systemctl status $service"
+printf '%s: stored the ingest token in %s (owner %s, mode 0600) and restarted %s; the first export runs within about %s\n' \
+  "$name" "$token_file" "$token_owner" "$service" {{ host_collector_metrics_interval | quote }}

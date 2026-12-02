@@ -1,0 +1,6 @@
+# Managed by ainova.infra.host_collector; changes here are overwritten.
+[Service]
+# The ingest token (OTEL_INGEST_TOKEN), stored by the owner with {{ host_collector__token_hint }}. Optional, so that the
+# service runs, and the check names the missing token, before it exists.
+EnvironmentFile=-{{ host_collector_token_file }}
+MemoryMax={{ host_collector_memory_mib | int * 2 }}M

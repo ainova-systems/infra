@@ -7,7 +7,7 @@ that is the same in every project lives here, versioned together:
 | Part | What it is | Docs |
 |---|---|---|
 | [cli/](cli/README.md) | `@ainova-systems/infra`, the `infra` command: manifest and lock, the pinned Ansible toolchain, generated inventory and playbooks, conformance checks, check and apply runs, operator connections | [cli/README.md](cli/README.md) |
-| [collection/](collection/README.md) | `ainova.infra`, the Ansible roles: host baseline, container engine, CI runners, Compose and Swarm hosts, developer and coding-agent workstations, health | [collection/README.md](collection/README.md) |
+| [collection/](collection/README.md) | `ainova.infra`, the Ansible roles: host baseline, container engine, CI runners, Compose and Swarm hosts, developer and coding-agent workstations, host telemetry, health | [collection/README.md](collection/README.md) |
 | [packs/](packs/README.md) | Intelligence packs: the rules and skills an AI agent follows to operate hosts through the CLI | [packs/README.md](packs/README.md) |
 | [container/](container/README.md) | The control container: the same pinned toolchain as an image | [container/README.md](container/README.md) |
 

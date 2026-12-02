@@ -36,6 +36,9 @@
     - name: Import tailscale
       ansible.builtin.import_role:
         name: ainova.infra.tailscale
+    - name: Import host_collector
+      ansible.builtin.import_role:
+        name: ainova.infra.host_collector
     - name: Import host_health
       ansible.builtin.import_role:
         name: ainova.infra.host_health
@@ -89,6 +92,10 @@
     - name: Check tailscale
       ansible.builtin.import_role:
         name: ainova.infra.tailscale
+        tasks_from: check
+    - name: Check host_collector
+      ansible.builtin.import_role:
+        name: ainova.infra.host_collector
         tasks_from: check
     - name: Check host_health
       ansible.builtin.import_role:
