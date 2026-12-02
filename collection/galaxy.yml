@@ -1,7 +1,7 @@
 ---
 namespace: ainova
 name: infra
-version: 0.5.5
+version: 0.5.6
 readme: README.md
 authors:
   - Ainova Systems

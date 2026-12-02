@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-02
+
 ### Fixed
 
 - `coding_agent_updates`: every update run removes the version directories a CLI no longer needs, instead of keeping every version until someone removes it by hand, which filled the root disk within weeks for CLIs that release almost daily. It keeps the version the current selection points into, the newest `coding_agent_updates_keep_versions` (default 2) and any version a running process executes from, which a later run removes once the process has ended; the check reports the version directories per CLI without failing.
