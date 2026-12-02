@@ -29,13 +29,28 @@
     follow: false
   register: compose_host__authorized_keys_stat
 
+# Read as the account, so a link there never makes root read the file it names, and only a regular file. The
+# time bound keeps a FIFO swapped in after the stat from stalling the check; the size bound is the largest file
+# the assert accepts, so no key can sit beyond what was read.
 - name: Read the deploy account's authorized key lines
   ansible.builtin.command:
-    argv: [cat, --, "{{ compose_host_deploy_home }}/.ssh/authorized_keys"]
+    argv:
+      - runuser
+      - -u
+      - "{{ compose_host_deploy_user }}"
+      - --
+      - timeout
+      - "10"
+      - head
+      - -c
+      - "65536"
+      - --
+      - "{{ compose_host_deploy_home }}/.ssh/authorized_keys"
   register: compose_host__authorized_keys
   changed_when: false
+  failed_when: false
   check_mode: false
-  when: compose_host__authorized_keys_stat.stat.exists
+  when: compose_host__authorized_keys_stat.stat.isreg | default(false)
 
 - name: Assert password login is locked and keys match the declaration
   ansible.builtin.assert:
@@ -47,10 +62,12 @@
             and compose_host__authorized_keys_stat.stat.isreg
             and compose_host__authorized_keys_stat.stat.pw_name == compose_host_deploy_user
             and compose_host__authorized_keys_stat.stat.mode == '0600'
+            and compose_host__authorized_keys_stat.stat.size <= 65536
+            and compose_host__authorized_keys.rc == 0
             and (compose_host__authorized_keys.stdout_lines | select | list | sort) == (compose_host_deploy_keys | sort))
     fail_msg: >-
       {{ compose_host_deploy_user }} has a usable password, or its authorized_keys differs from compose_host_deploy_keys
-      (exact set, 0600, owned by the account).
+      (exact set, at most 64 KiB, 0600, owned by the account).
     quiet: true
 
 - name: Read the stack root

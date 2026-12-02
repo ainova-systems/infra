@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dev_workstation`: GitHub CLI is pinned to 2.106.0, because its repository serves only the newest release and the previous pin no longer installs on a fresh host.
 - `collection/scripts/validate.sh` passes in the control container, whose image already holds the pinned collections, instead of failing to resolve them on a fresh checkout.
 - The CLI's runner installs the pinned dependency collections into its cache even where Ansible's default collection paths already hold them, as in the control container, instead of leaving the cache empty and every run unable to resolve them; a cache an earlier version left behind is installed again once.
+- `compose_host`, `host_base` and `dev_workstation`: the checks read an account's `~/.ssh/authorized_keys` as that account, only when it is a regular file, for at most ten seconds and 64 KiB. In `compose_host` and `host_base` a link there no longer makes root read the file it names into the run's output; in all three a FIFO there no longer stalls the check, and a file larger than 64 KiB fails it; `host_base` now also fails an admin's `authorized_keys` that is a link or another non-regular file.
 
 ## [0.5.4] - 2026-12-01
 
