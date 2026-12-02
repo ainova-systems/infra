@@ -41,9 +41,13 @@ host_collector__docker_group: >-
 host_collector__groups_wanted: >-
   {{ (['systemd-journal'] if host_collector_journal | bool else [])
      + ([host_collector__docker_group] if host_collector_docker_stats | bool and host_collector__docker_group else []) }}
+# With Docker stats off, the socket's group and Docker's own `docker` group are both taken away, so access granted
+# earlier does not survive while the socket is absent, such as with Docker stopped.
+host_collector__docker_groups_off: >-
+  {{ ([] if host_collector_docker_stats | bool else (['docker'] + ([host_collector__docker_group] if host_collector__docker_group else [])))
+     | unique }}
 host_collector__groups_unwanted: >-
-  {{ ([] if host_collector_journal | bool else ['systemd-journal'])
-     + ([host_collector__docker_group] if not host_collector_docker_stats | bool and host_collector__docker_group else []) }}
+  {{ ([] if host_collector_journal | bool else ['systemd-journal']) + host_collector__docker_groups_off }}
 # Its supplementary groups now, from `id -nG` (host_collector__id_groups) without `id -gn` (host_collector__id_primary).
 host_collector__groups_now: >-
   {{ (host_collector__id_groups.stdout | default('')).split()

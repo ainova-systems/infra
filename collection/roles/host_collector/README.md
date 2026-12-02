@@ -43,7 +43,7 @@ Both are off by default, and each is a decision for the host:
   privileged container. With it on, the role asserts the socket exists and its group is not root, and the collector's
   account joins that group.
 
-Turning either off removes the account from its group again.
+Turning either off removes the account from its group again; with Docker stats off, from Docker's `docker` group as well as the socket's, so the access does not survive an apply made while Docker is stopped and its socket absent.
 
 ## Variables
 

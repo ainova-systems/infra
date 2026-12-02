@@ -1505,8 +1505,11 @@
       loop:
         - {journal: true, docker: true, socket: {exists: true, gr_name: docker}, wanted: [systemd-journal, docker], unwanted: []}
         - {journal: false, docker: false, socket: {exists: true, gr_name: docker}, wanted: [], unwanted: [systemd-journal, docker]}
-        - {journal: false, docker: false, socket: {exists: false}, wanted: [], unwanted: [systemd-journal]}
-        - {journal: true, docker: false, socket: {exists: false}, wanted: [systemd-journal], unwanted: []}
+        # No socket, as with Docker stopped: the docker group granted earlier is still taken away.
+        - {journal: false, docker: false, socket: {exists: false}, wanted: [], unwanted: [systemd-journal, docker]}
+        - {journal: true, docker: false, socket: {exists: false}, wanted: [systemd-journal], unwanted: [docker]}
+        - {journal: true, docker: false, socket: {exists: true, gr_name: dockerroot}, wanted: [systemd-journal], unwanted: [docker, dockerroot]}
+        - {journal: true, docker: true, socket: {exists: true, gr_name: dockerroot}, wanted: [systemd-journal, dockerroot], unwanted: []}
       loop_control:
         label: "journal {{ item.journal }}, docker {{ item.docker }}, socket {{ item.socket.exists }}"
 

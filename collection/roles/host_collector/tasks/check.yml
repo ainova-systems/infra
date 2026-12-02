@@ -150,8 +150,8 @@
       {%-     set _ = out.append('no Docker socket at ' ~ host_collector_docker_socket) -%}
       {%-   elif host_collector_docker_stats and host_collector__docker_group not in host_collector__groups -%}
       {%-     set _ = out.append(host_collector__account ~ ' is not in ' ~ host_collector__docker_group ~ ', so the Docker socket is not read') -%}
-      {%-   elif not host_collector_docker_stats and host_collector__docker_group and host_collector__docker_group in host_collector__groups -%}
-      {%-     set _ = out.append(host_collector__account ~ ' is in ' ~ host_collector__docker_group
+      {%-   elif host_collector__docker_groups_off | intersect(host_collector__groups) | length > 0 -%}
+      {%-     set _ = out.append(host_collector__account ~ ' is in ' ~ host_collector__docker_groups_off | intersect(host_collector__groups) | join(', ')
                                  ~ ' although Docker stats are off: that group is root-equivalent') -%}
       {%-   endif -%}
       {%- endif -%}
