@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `host_collector` role: OpenTelemetry Collector Contrib from the upstream `.deb` at a pinned version and checksum, sending the host's metrics, and on request its systemd journal and container metrics, over OTLP/HTTP with basic auth to one receiving organization, listening on loopback only. The owner stores the ingest token on the host with `sudo host-collector-token`, which reads it without echo; Ansible never handles it. The check fails until an export is accepted and on any export that lost data in the last ten minutes, not on retries that still delivered.
+- `host_collector` role: OpenTelemetry Collector Contrib from the upstream `.deb` at a pinned version and checksum, sending the host's metrics, and on request its systemd journal and container metrics, over OTLP/HTTP with basic auth to one receiving organization, listening on loopback only. The owner stores the ingest token on the host with `sudo host-collector-token`, which reads it without echo; Ansible never handles it. The check fails until an export is accepted and on any export the running collector lost in the last ten minutes, not on retries that still delivered nor on losses of an earlier run.
 
 ## [0.5.6] - 2026-12-02
 

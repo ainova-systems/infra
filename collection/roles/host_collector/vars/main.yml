@@ -68,6 +68,12 @@ host_collector__sent_points: >-
                      ~ host_collector__metrics_exporter ~ '"[^}]*[}] ([0-9.eE+]+)$')
      | map('float') | sum | int }}
 
+# The collector service's properties (host_collector__unit, `systemctl show`), by name.
+host_collector__props: >-
+  {{ dict(host_collector__unit.stdout_lines | default([]) | select('search', '=') | map('split', '=', 1)) }}
+# The running service's invocation, whose journal lines the check reads; empty while the service is not running.
+host_collector__invocation: "{{ host_collector__props.InvocationID | default('') }}"
+
 # Journal lines of exports that lost data: dropped after a permanent error or the last retry, or rejected before the
 # sending queue. A retry (`Exporting failed. Will retry the request after interval.`) is not counted: its data can
 # still arrive, as after every boot, when the first exports fail until the network or the receiver is up.

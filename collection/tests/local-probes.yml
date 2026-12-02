@@ -1559,6 +1559,29 @@
           - host_collector__export_losses | select('search', 'Will retry') | list | length == 0
         fail_msg: "{{ host_collector__export_losses }}"
 
+    # A loss logged by an earlier run, such as the first export before the token was stored, must not fail the check
+    # after the token command restarted the collector: the journal is read by the running service's invocation only.
+    - name: Assert the journal is read for the running service's invocation only
+      vars:
+        local_probes_journal_task: >-
+          {{ local_probes_collector_check
+             | selectattr('name', 'equalto', "Read the collector's journal of its current run in the last ten minutes") | first }}
+        host_collector__unit: {stdout_lines: "{{ item.lines }}"}
+      ansible.builtin.assert:
+        that:
+          - host_collector__invocation == item.invocation
+          - local_probes_journal_task['ansible.builtin.command'].argv[1] is match('^_SYSTEMD_INVOCATION_ID=')
+          - "'--unit' not in local_probes_journal_task['ansible.builtin.command'].argv | join(' ')"
+          - local_probes_journal_task.when is search('host_collector__invocation')
+        fail_msg: "invocation {{ host_collector__invocation }} from {{ item.lines }}"
+      loop:
+        - lines: [ActiveState=active, UnitFileState=enabled, InvocationID=4f3c1b2a9d8e47f6a5b4c3d2e1f0a9b8]
+          invocation: 4f3c1b2a9d8e47f6a5b4c3d2e1f0a9b8
+        - lines: [ActiveState=inactive, UnitFileState=enabled, InvocationID=]
+          invocation: ""
+      loop_control:
+        label: "{{ item.invocation or 'not running' }}"
+
     - name: Assert the collector's listening sockets are parsed and the ones beyond loopback named
       vars:
         host_collector__ss:
@@ -1612,13 +1635,16 @@
           register: local_probes_collector_unit
           changed_when: false
 
-        - name: Run the journal probe for the journal service
+        - name: Run the journal probe for the journal service's current run
           vars:
             local_probes_argv: >-
-              {{ (local_probes_collector_check | selectattr('name', 'equalto', "Read the collector's journal of the last ten minutes")
+              {{ (local_probes_collector_check
+                  | selectattr('name', 'equalto', "Read the collector's journal of its current run in the last ten minutes")
                   | first)['ansible.builtin.command'].argv }}
+            local_probes_invocation: >-
+              {{ local_probes_collector_unit.stdout_lines | select('match', '^InvocationID=') | first | regex_replace('^InvocationID=', '') }}
           ansible.builtin.command:
-            argv: "{{ (local_probes_argv | list)[:1] + ['--unit=systemd-journald.service'] + (local_probes_argv | list)[2:] }}"
+            argv: "{{ (local_probes_argv | list)[:1] + ['_SYSTEMD_INVOCATION_ID=' ~ local_probes_invocation] + (local_probes_argv | list)[2:] }}"
           register: local_probes_collector_journal
           changed_when: false
           # An account outside the journal groups may read no journal file; a refused option still fails.
@@ -1630,6 +1656,7 @@
           ansible.builtin.assert:
             that:
               - local_probes_collector_unit.stdout_lines | select('match', '^(ActiveState|UnitFileState)=') | list | length == 2
+              - local_probes_collector_unit.stdout_lines | select('match', '^InvocationID=[0-9a-f]{32}$') | list | length == 1
             fail_msg: "{{ local_probes_collector_unit.stdout_lines }}"
 
     - name: Run the socket probe of the check against a listener named like the collector
@@ -1780,9 +1807,11 @@
           changed_when: false
           loop: [probe-token-bbbbbbbbbbbbbbbb, "{{ local_probes_collector_token }}"]
 
+        # The interpreter by its absolute path: the stand-in PATH below holds only /usr/bin and /bin, and a control
+        # container's Python lives in /usr/local/bin.
         - name: Run the token command on a terminal
           ansible.builtin.command:
-            argv: [python3, -c, "{{ local_probes_collector_tty }}", bash, "{{ local_probes_token_dir.path }}/host-collector-token"]
+            argv: ["{{ ansible_playbook_python }}", -c, "{{ local_probes_collector_tty }}", bash, "{{ local_probes_token_dir.path }}/host-collector-token"]
           environment:
             PATH: "{{ local_probes_token_dir.path }}/bin:/usr/bin:/bin"
             STUB_LOG: "{{ local_probes_token_dir.path }}/calls.log"

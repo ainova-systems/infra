@@ -24,6 +24,7 @@
       - --property=UnitFileState
       - --property=DropInPaths
       - --property=EnvironmentFiles
+      - --property=InvocationID
   register: host_collector__unit
   changed_when: false
   failed_when: false
@@ -88,13 +89,16 @@
   failed_when: false
   check_mode: false
 
-- name: Read the collector's journal of the last ten minutes
+# Only the running service's own lines: an export lost by an earlier run, such as the first one without a token or
+# with a wrong one, does not fail the check once the token is right.
+- name: Read the collector's journal of its current run in the last ten minutes
   ansible.builtin.command:
-    argv: [journalctl, "--unit={{ host_collector__service }}", --since=-10min, --no-pager, --output=cat]
+    argv: [journalctl, "_SYSTEMD_INVOCATION_ID={{ host_collector__invocation }}", --since=-10min, --no-pager, --output=cat]
   register: host_collector__journal_read
   changed_when: false
   failed_when: false
   check_mode: false
+  when: host_collector__invocation | length > 0
 
 - name: Assert host_collector controls
   ansible.builtin.assert:
@@ -105,11 +109,9 @@
       host_collector OK: otelcol-contrib {{ host_collector_version }} active, host metrics every
       {{ host_collector_metrics_interval }}, journal {{ 'on' if host_collector_journal else 'off' }}, container
       metrics {{ 'on' if host_collector_docker_stats else 'off' }}, {{ host_collector__sent_points }} metric points
-      accepted since start, listening on loopback only, no lost export in 10 min
+      accepted since start, listening on loopback only, no lost export in the current run's last 10 min
     quiet: true
   vars:
-    host_collector__props: >-
-      {{ dict(host_collector__unit.stdout_lines | default([]) | select('search', '=') | map('split', '=', 1)) }}
     host_collector__groups: "{{ (host_collector__id_groups.stdout | default('')).split() }}"
     host_collector__token: "{{ host_collector__token_stat.stat }}"
     host_collector__failures: >-
@@ -167,10 +169,12 @@
       {%-   set _ = out.append('no metric point accepted by ' ~ host_collector_endpoint ~ ' since the collector started'
                                ~ ' (right after a start, wait one interval; otherwise check the token and the login)') -%}
       {%- endif -%}
-      {%- if host_collector__journal_read.rc | default(1) != 0 -%}
+      {%- if host_collector__journal_read.skipped | default(false) -%}
+      {#-   No run to read: the service control above already failed. -#}
+      {%- elif host_collector__journal_read.rc | default(1) != 0 -%}
       {%-   set _ = out.append('the collector journal is unreadable') -%}
       {%- elif host_collector__export_losses | length > 0 -%}
-      {%-   set _ = out.append(host_collector__export_losses | length ~ ' exports lost data in 10 min (journalctl -u '
-                               ~ host_collector__service ~ ' --since -10min)') -%}
+      {%-   set _ = out.append(host_collector__export_losses | length ~ ' exports lost data in the current run in 10 min'
+                               ~ ' (journalctl _SYSTEMD_INVOCATION_ID=' ~ host_collector__invocation ~ ' --since -10min)') -%}
       {%- endif -%}
       {{ out }}
