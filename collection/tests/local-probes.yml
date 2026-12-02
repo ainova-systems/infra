@@ -182,12 +182,25 @@
           register: local_probes_uid
           changed_when: false
 
+        - name: Read the control node GID map
+          ansible.builtin.command:
+            argv: [cat, /proc/self/gid_map]
+          register: local_probes_gid_map
+          changed_when: false
+
+        # The listener shares the control node's user namespace, so the probe reads that namespace's map. Only the
+        # initial namespace (identity map) maps the socket's group onto itself; a control node inside a user
+        # namespace, such as a rootless container, sees its own group translated outward, which the fixture
+        # assertions above cover.
         - name: Assert the probe names the listener and maps its group in the initial namespace
           ansible.builtin.assert:
             that:
               - github_actions_runner__socket_peer.uid | int == local_probes_uid.stdout | int
               - github_actions_runner__socket_peer.pid | int > 0
-              - github_actions_runner__namespace_gid | int == github_actions_runner__socket_peer.socket_gid | int
+              - github_actions_runner__socket_peer.gid_map.split() == local_probes_gid_map.stdout.split()
+              - >-
+                local_probes_gid_map.stdout.split() != ['0', '0', '4294967295']
+                or github_actions_runner__namespace_gid | int == github_actions_runner__socket_peer.socket_gid | int
             fail_msg: "socket probe printed {{ github_actions_runner__socket_probe_result.stdout }}"
 
         - name: Write a partial registration
