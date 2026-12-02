@@ -69,7 +69,8 @@
 
 - name: Read the version directories
   ansible.builtin.command:
-    argv: [find, "{{ coding_agent_updates_root }}", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+    # The trailing slash makes find enter a root that is itself a link, as the updater does; links inside stay out.
+    argv: [find, "{{ coding_agent_updates_root }}/", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
   register: coding_agent_updates__version_dirs
   changed_when: false
   failed_when: false

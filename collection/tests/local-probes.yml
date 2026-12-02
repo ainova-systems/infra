@@ -790,13 +790,25 @@
                 'beta-2026.12.02-0d0d0d0', 'current'] | sort
             fail_msg: "{{ local_probes_prune.stdout_lines }} / {{ local_probes_prune.stderr_lines }}"
 
+        # The root is reached through a link, which the updater resolves too; the check's own root argument is kept,
+        # with only the variable replaced.
+        - name: Link a root to the version directories
+          ansible.builtin.file:
+            src: "{{ local_probes_render.path }}/prune/versions"
+            dest: "{{ local_probes_render.path }}/prune/root-link"
+            state: link
+
         - name: List the version directories the way the check does
           vars:
             local_probes_find: >-
               {{ (lookup('ansible.builtin.file', '../roles/coding_agent_updates/tasks/check.yml') | from_yaml
                   | selectattr('name', 'equalto', 'Read the version directories') | first)['ansible.builtin.command'].argv }}
           ansible.builtin.command:
-            argv: "{{ local_probes_find[:1] + [local_probes_render.path ~ '/prune/versions'] + local_probes_find[2:] }}"
+            argv: >-
+              {{ local_probes_find[:1]
+                 + [local_probes_find[1] | regex_replace('^[{][{] *coding_agent_updates_root *[}][}]',
+                                                         local_probes_render.path ~ '/prune/root-link')]
+                 + local_probes_find[2:] }}
           register: local_probes_version_dirs
           changed_when: false
 
