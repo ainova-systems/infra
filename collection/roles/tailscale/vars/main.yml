@@ -1,0 +1,49 @@
+---
+# Derived values, not inputs: set tailscale_* variables from defaults/main.yml instead.
+
+tailscale__keyring: /etc/apt/keyrings/tailscale-archive-keyring.gpg
+tailscale__key_candidate: /etc/apt/keyrings/tailscale-archive-keyring.gpg.candidate
+tailscale__key_url: "{{ tailscale_apt_repo_url }}/{{ ansible_facts['distribution_release'] }}.noarmor.gpg"
+# A first install in check mode has no key to verify yet: the dry run reports the key and skips what needs it.
+tailscale__key_pending: >-
+  {{ ansible_check_mode and not (tailscale__key_candidate_stat.stat.exists | default(false)) }}
+tailscale__source_file: /etc/apt/sources.list.d/tailscale.list
+tailscale__source_line: >-
+  deb [signed-by={{ tailscale__keyring }}] {{ tailscale_apt_repo_url }} {{ ansible_facts['distribution_release'] }} main
+
+# SSH first, then the declared ports.
+tailscale__allow: >-
+  {{ [{'port': host_base_ssh_port | default(22), 'proto': 'tcp'}] + tailscale_firewall_allow }}
+
+# Declared allows that `ufw status verbose` does not list as allowed inbound on the tailnet interface, as port/proto.
+# Plain `ufw status` prints an inbound allow as `ALLOW`, without its direction, so the check reads the verbose form.
+tailscale__allow_missing: >-
+  {%- set out = [] -%}
+  {%- for rule in tailscale__allow -%}
+  {%-   if not (tailscale__ufw.stdout_lines | default([])
+                | select('match', '^' ~ rule.port ~ '/' ~ rule.proto ~ ' on ' ~ tailscale_interface ~ '\s+ALLOW IN\s')
+                | list) -%}
+  {%-     set _ = out.append(rule.port ~ '/' ~ rule.proto) -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ out }}
+
+# A `gpg --show-keys --with-colons` listing (tailscale__key_listing, set where the file is read) that holds exactly one
+# primary key, the pinned one; its subkeys are allowed. apt would trust a further primary key in the file as well.
+tailscale__key_is_pinned: >-
+  {{ (tailscale__key_listing | select('match', '^pub:') | list | length) == 1
+     and (tailscale__key_listing | select('match', '^fpr:') | map('split', ':') | map(attribute=9) | first
+          | default('')) == tailscale_apt_key_fingerprint }}
+
+# The client preferences, from `tailscale debug prefs`: readable whenever the daemon answers, joined or not.
+tailscale__prefs_readable: >-
+  {{ tailscale__prefs.rc | default(1) == 0 and (tailscale__prefs.stdout | default('') | trim).startswith('{') }}
+
+# Routes the host advertises to the tailnet; an exit node advertises 0.0.0.0/0 and ::/0.
+tailscale__advertised: >-
+  {{ ((tailscale__prefs.stdout | default('{}', true) | from_json).AdvertiseRoutes | default([], true)) }}
+
+# The client's netfilter mode: 0 off, 1 nodivert, 2 on (its default), -1 unread. On, it accepts every inbound packet
+# on the tailnet interface ahead of ufw; the role keeps it off so that ufw is the host's only firewall.
+tailscale__netfilter_mode: >-
+  {{ (tailscale__prefs.stdout | default('{}', true) | from_json).NetfilterMode | default(-1) }}

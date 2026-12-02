@@ -979,3 +979,129 @@
       ansible.builtin.file:
         path: "{{ local_probes_updater_dir.path }}"
         state: absent
+
+- name: Exercise the tailscale derived values
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/tailscale/defaults/main.yml
+    - ../roles/tailscale/vars/main.yml
+  tasks:
+    - name: Assert a plain member advertises nothing
+      vars:
+        tailscale__prefs: {stdout: '{"AdvertiseRoutes": null, "ExitNodeID": "", "RouteAll": true}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised | length == 0
+
+    - name: Assert an exit node and a subnet router are seen
+      vars:
+        tailscale__prefs: {stdout: '{"AdvertiseRoutes": ["192.168.1.0/24", "0.0.0.0/0", "::/0"]}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised == ['192.168.1.0/24', '0.0.0.0/0', '::/0']
+
+    - name: Assert unreadable preferences count as nothing advertised for the parser
+      vars:
+        tailscale__prefs: {stdout: ''}
+      ansible.builtin.assert:
+        that:
+          - tailscale__advertised | length == 0
+
+    - name: Assert the netfilter mode is read from the preferences
+      vars:
+        tailscale__prefs: {rc: 0, stdout: '{"AdvertiseRoutes": null, "NetfilterMode": 2}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__prefs_readable | bool
+          - tailscale__netfilter_mode | int == 2
+
+    - name: Assert netfilter off is read as off, not as unread
+      vars:
+        tailscale__prefs: {rc: 0, stdout: '{"NetfilterMode": 0}'}
+      ansible.builtin.assert:
+        that:
+          - tailscale__netfilter_mode | int == 0
+
+    - name: Assert a daemon that does not answer leaves the preferences unreadable and the mode unread
+      vars:
+        tailscale__prefs: {rc: 1, stdout: ''}
+      ansible.builtin.assert:
+        that:
+          - not tailscale__prefs_readable | bool
+          - tailscale__netfilter_mode | int == -1
+
+    - name: Assert a key file holding the pinned key and its subkey alone is trusted
+      vars:
+        tailscale__key_listing:
+          - 'pub:-:4096:1:458CA832957F5868:1582602680:::-:::scESC::::::23::0:'
+          - 'fpr:::::::::2596A99EAAB33821893C0A79458CA832957F5868:'
+          - 'sub:-:4096:1:0123456789ABCDEF:1582602680::::::e::::::23:'
+          - 'fpr:::::::::00112233445566778899AABB0123456789ABCDEF:'
+      ansible.builtin.assert:
+        that:
+          - tailscale__key_is_pinned | bool
+
+    - name: Assert a key file with a further primary key after the pinned one is refused
+      vars:
+        tailscale__key_listing:
+          - 'pub:-:4096:1:458CA832957F5868:1582602680:::-:::scESC::::::23::0:'
+          - 'fpr:::::::::2596A99EAAB33821893C0A79458CA832957F5868:'
+          - 'pub:-:4096:1:0123456789ABCDEF:1582602680:::-:::scESC::::::23::0:'
+          - 'fpr:::::::::00112233445566778899AABB0123456789ABCDEF:'
+      ansible.builtin.assert:
+        that:
+          - not tailscale__key_is_pinned | bool
+
+    - name: Assert a key file holding another key alone is refused
+      vars:
+        tailscale__key_listing:
+          - 'pub:-:4096:1:0123456789ABCDEF:1582602680:::-:::scESC::::::23::0:'
+          - 'fpr:::::::::00112233445566778899AABB0123456789ABCDEF:'
+      ansible.builtin.assert:
+        that:
+          - not tailscale__key_is_pinned | bool
+
+    - name: Assert an empty key listing, a key file gpg could not read, is refused
+      vars:
+        tailscale__key_listing: []
+      ansible.builtin.assert:
+        that:
+          - not tailscale__key_is_pinned | bool
+
+    - name: Assert SSH is always allowed first, then the declared ports
+      vars:
+        tailscale_firewall_allow: [{port: 3389, proto: tcp}]
+      ansible.builtin.assert:
+        that:
+          - >-
+            tailscale__allow == [{'port': 22, 'proto': 'tcp'}, {'port': 3389, 'proto': 'tcp'}]
+
+    - name: Assert an allow counts only as an inbound rule on the tailnet interface in the verbose firewall status
+      vars:
+        tailscale_firewall_allow: [{port: 3389, proto: tcp}, {port: 5900, proto: tcp}]
+        tailscale__ufw:
+          stdout_lines:
+            - 'Status: active'
+            - 'Default: deny (incoming), allow (outgoing), deny (routed)'
+            - 'To                         Action      From'
+            - '--                         ------      ----'
+            - '22/tcp on tailscale0       ALLOW IN    Anywhere'
+            - '3389/tcp on eth0           ALLOW IN    Anywhere'
+            - '5900/tcp on tailscale0     ALLOW       Anywhere'
+            - '22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)'
+      ansible.builtin.assert:
+        that:
+          - tailscale__allow_missing == ['3389/tcp', '5900/tcp']
+        fail_msg: "missing {{ tailscale__allow_missing }}"
+
+    - name: Assert the package source names the release and the pinned keyring
+      vars:
+        ansible_facts: {distribution_release: resolute}
+      ansible.builtin.assert:
+        that:
+          - >-
+            tailscale__source_line | trim == 'deb [signed-by=/etc/apt/keyrings/tailscale-archive-keyring.gpg]
+            https://pkgs.tailscale.com/stable/ubuntu resolute main'
+          - tailscale__key_url == 'https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg'

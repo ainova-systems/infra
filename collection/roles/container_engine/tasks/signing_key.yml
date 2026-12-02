@@ -1,8 +1,9 @@
 ---
-# The repository signing key: downloaded to a candidate file and trusted only when its primary fingerprint matches
-# the pin. Included from main.yml. In check mode on a host without the candidate - a first install - nothing is
-# downloaded: the run reports the key it would fetch and the fingerprint it would require, skips what needs the key
-# (container_engine__key_pending), and the dry run continues. A candidate that exists is verified as on an apply.
+# The repository signing key: downloaded to a candidate file and trusted only when it holds one primary key and that
+# key's fingerprint matches the pin. Included from main.yml. In check mode on a host without the candidate - a first
+# install - nothing is downloaded: the run reports the key it would fetch and the fingerprint it would require, skips
+# what needs the key (container_engine__key_pending), and the dry run continues. A candidate that exists is verified
+# as on an apply.
 - name: Read the signing key candidate
   ansible.builtin.stat:
     path: "{{ container_engine__key_candidate }}"
@@ -38,11 +39,13 @@
 - name: Assert signing key fingerprint
   ansible.builtin.assert:
     that:
+      # One primary key: apt would trust every primary key in the file, a further one after the pinned key as well.
+      - container_engine__key.stdout_lines | select('match', '^pub:') | list | length == 1
       - >-
         container_engine__key.stdout_lines | select('match', '^fpr:') | map('split', ':')
         | map(attribute=9) | first | default('') == container_engine_apt_key_fingerprint
     fail_msg: >-
-      The downloaded signing key does not match container_engine_apt_key_fingerprint. Nothing was trusted;
+      The downloaded signing key file is not the key container_engine_apt_key_fingerprint alone. Nothing was trusted;
       investigate before removing {{ container_engine__key_candidate }}.
     quiet: true
   when: not container_engine__key_pending | bool

@@ -28,6 +28,7 @@ are the [infra packs](../packs/README.md) in this repository.
 | `agent_workstation` | Per account: pinned (or externally owned) coding-agent CLIs, terminal tools, Herdr, shared browser for automation, hidden-input credential and service-token helper | `agent_workstation_accounts`, `agent_workstation_tools`, `agent_workstation_coding_cli_mode` |
 | `coding_agent_updates` | Coding-agent CLIs on a vendor release channel for listed accounts, updated on a timer without restarting sessions; digest or signed-repository verified, unpacked and tested as `nobody` | `coding_agent_updates_accounts`, `coding_agent_updates_channel`, `coding_agent_updates_interval_hours` |
 | `operator_runtime` | Per account and project: the Operator runtime as the user service `operator@<project>` with its environment file and lingering, around a CLI the account installs itself or a user timer keeps on an npm dist-tag without downgrading a local build | `operator_runtime_instances`, `operator_runtime_update_mode`, `operator_runtime_path` |
+| `tailscale` | The Tailscale client at a pinned version from the vendor's signed repository, with SSH and declared ports allowed on the tailnet interface only; the host never advertises a route or exit node; joining is the owner's | `tailscale_version`, `tailscale_firewall_allow` |
 
 Each role documents every variable in `defaults/main.yml` and its own `README.md`. A forge-specific role carries
 the forge in its name; every other name is forge-neutral.

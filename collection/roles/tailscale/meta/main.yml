@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: tailscale
+  namespace: ainova
+  author: Ainova Systems
+  description: The Tailscale client from the vendor's signed repository at a pinned version, with inbound ports opened on the tailnet interface only
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+        - noble
+  galaxy_tags: [network, vpn, tailscale, firewall]
+# Apply after host_base: it enables ufw, and this role only adds allows bound to the tailnet interface.
+dependencies: []
