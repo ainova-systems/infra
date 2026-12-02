@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-02
+
 ### Added
 
 - `operator_runtime` role: the Operator runtime as the systemd user service `operator@<project>` of a coding account, with its environment file (manifest, host, `PATH`) and lingering, so a host's provisioning includes the service that runs a project's agent pipeline. The CLI stays in the account's `~/.local`, installed and upgraded by the account itself, or kept on an npm dist-tag by a user timer that never downgrades a newer local build.
