@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-02
+
 ### Fixed
 
 - `agent_workstation`: the Herdr user unit sets `OOMPolicy=continue`, so when the kernel kills one process in the console for memory, only that process ends; before, systemd stopped the whole unit and every agent session in it. A re-apply reloads the unit without restarting a running console, and the check fails while the loaded unit has another policy.
