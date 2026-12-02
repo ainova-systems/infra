@@ -14,7 +14,7 @@ CLIs on the account's `PATH`).
 | Tasks | Effect |
 |---|---|
 | `main` | Installs the updater, its service and timer, one wrapper per command and the account links; runs the first update when none succeeded yet. Idempotent; asserts inputs, platform and unprivileged accounts first. |
-| `check` | Read-only. Managed files root-owned and equal to the role's templates, timer enabled and active, last run successful with no failed CLI, a current selection per CLI, each account's links on the wrappers and each command runnable as the account; one assert lists every failed control. |
+| `check` | Read-only. Managed files root-owned and equal to the role's templates, timer enabled and active, last run successful with no failed CLI, a current selection per CLI, each account's links on the wrappers and each command runnable as the account; one assert lists every failed control. Reports, without failing, the version directories per CLI under `coding_agent_updates_root`. |
 
 ## How an update runs
 
@@ -31,12 +31,25 @@ at the full hour (and after downtime). The updater (`coding_agent_updates_comman
 |---|---|
 | No download runs as root | Archives are unpacked and debs extracted as `nobody` (maintainer scripts never run); the `--version` smoke test runs as `nobody` |
 | Running sessions survive | A new version lands beside the old one under `coding_agent_updates_root`; only `current/<tool>` switches |
+| Old versions go | After the updates, every run removes a CLI's older version directories (below) |
 | One update path | Wrappers export `coding_agent_updates_wrapper_env`, which turns the vendor self-updaters off |
 | System apt untouched | The apt-kind CLI uses the updater's own source list and package lists under `coding_agent_updates_state_dir`; nothing is added to `/etc/apt/sources.list.d` |
 | One failure stays local | A failed CLI keeps its previous selection; the run reports the count in `failed-components` and fails |
 | No credentials, no repositories | The updater reads no token and touches no checkout |
 
-Old version directories stay for running sessions; remove them by hand once no session uses them.
+Each version is a directory `<tool>-<version>` under `coding_agent_updates_root`. After the updates, whether they
+succeeded or not, every run removes the version directories of each enabled CLI except:
+
+- the one `current/<tool>` points into;
+- the newest `coding_agent_updates_keep_versions` by version order (`sort -V`); the default 2 keeps the current
+  selection and the one before it;
+- any a running process executes from (its `/proc/<pid>/exe` lies inside), so a session keeps its binary; a later
+  run removes that directory once the process has ended.
+
+Only real directories directly under the root are touched, never through a link, and a name that is not
+`<tool>-<version>` is left alone. The run prints one line per removed directory and per directory kept in use; a
+removal that fails is reported on stderr, does not change the run's result or stop the other removals, and is
+retried on the next run.
 
 ## Variables
 
@@ -47,6 +60,7 @@ Old version directories stay for running sessions; remove them by hand once no s
 | `coding_agent_updates_channel` | `stable` | `stable` or `latest` (selects the Claude Code repository channel; see the table above for the others) |
 | `coding_agent_updates_interval_hours` | `4` | A divisor of 24 |
 | `coding_agent_updates_randomized_delay` | `"0"` | systemd `RandomizedDelaySec` |
+| `coding_agent_updates_keep_versions` | `2` | Version directories kept per CLI, newest by version order; an integer of at least 1. The current selection and versions a running process uses are kept besides |
 | `coding_agent_updates_sources` | the four vendors | Per CLI `{kind, ..., executable, commands}`; keys per kind in `defaults/main.yml`, any other key is refused |
 | `coding_agent_updates_claude_repo_url`, `_key_url`, `_key_fingerprint` | vendor repository and release key | Signed apt source of the `apt` kind |
 | `coding_agent_updates_wrapper_env` | self-update off | Exported by every wrapper |

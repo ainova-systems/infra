@@ -25,6 +25,7 @@
       - coding_agent_updates_tools | difference(coding_agent_updates_sources.keys() | list) | length == 0
       - coding_agent_updates_channel in ['stable', 'latest']
       - coding_agent_updates_interval_hours | int in [1, 2, 3, 4, 6, 8, 12, 24]
+      - coding_agent_updates_keep_versions | string is match('^[1-9][0-9]*$')
       - coding_agent_updates_randomized_delay | string is match('^[0-9a-z ]+$')
       - coding_agent_updates_timeout | string is match('^[0-9a-z ]+$')
       - coding_agent_updates_claude_key_fingerprint is match('^[0-9A-F]{40}$')
@@ -39,8 +40,9 @@
       - (agent_workstation_enabled_tools | default([])) | intersect(coding_agent_updates_tools) | length == 0
     fail_msg: >-
       coding_agent_updates needs at least one unprivileged account, tools from coding_agent_updates_sources,
-      channel stable|latest, an interval that divides 24, a 40-hex key fingerprint, https sources and absolute
-      paths; agent_workstation must not enable the same CLIs (agent_workstation_coding_cli_mode: external).
+      channel stable|latest, an interval that divides 24, at least 1 version kept, a 40-hex key fingerprint, https
+      sources and absolute paths; agent_workstation must not enable the same CLIs (agent_workstation_coding_cli_mode:
+      external).
     quiet: true
 
 - name: Assert every enabled source

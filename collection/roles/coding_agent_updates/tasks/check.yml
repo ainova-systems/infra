@@ -67,6 +67,24 @@
     label: "{{ item.name }}"
   register: coding_agent_updates__selections
 
+- name: Read the version directories
+  ansible.builtin.command:
+    argv: [find, "{{ coding_agent_updates_root }}", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+  register: coding_agent_updates__version_dirs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Reported, never failed: a running session keeps an older version until it ends.
+- name: Report the version directories per CLI
+  ansible.builtin.debug:
+    msg: >-
+      coding_agent_updates: version directories under {{ coding_agent_updates_root }}:
+      {% for name, count in coding_agent_updates__version_counts.items() %}{{ name }} {{ count }}{{ ', ' if not loop.last else '' }}{% endfor %}.
+      Each update run keeps the newest {{ coding_agent_updates_keep_versions }} per CLI and any a running process
+      uses; a count that keeps growing means removals fail (journalctl -u {{ coding_agent_updates__unit }}). This is
+      reported, not failed.
+
 - name: Read the account links
   ansible.builtin.stat:
     path: "{{ item[0].stdout.split(':')[5] }}/.local/bin/{{ item[1].command }}"

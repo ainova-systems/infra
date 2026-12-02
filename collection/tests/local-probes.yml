@@ -719,8 +719,100 @@
         - name: Load the updater functions without running an update
           ansible.builtin.command:
             expand_argument_vars: false
-            argv: [bash, -c, '. "$1" && declare -F github_tool installer_tool apt_tool publish unpack', bash, "{{ local_probes_render.path }}/updater.sh"]
+            argv: [bash, -c, '. "$1" && declare -F github_tool installer_tool apt_tool publish unpack prune', bash, "{{ local_probes_render.path }}/updater.sh"]
           changed_when: false
+
+        # Two CLIs under a scratch root. alpha: its current selection is older than the newest two, 1.9.0 sorts
+        # before 1.10.0 only by version order, the removal of 1.10.0 fails, alpha-1.0.0 is a link out of the root and
+        # alpha-backup no version. beta: its oldest version runs (a copy of sleep), so it goes only once it has ended.
+        - name: Remove the versions no selection, recent release or running process needs
+          ansible.builtin.command:
+            expand_argument_vars: false
+            argv:
+              - bash
+              - -c
+              - |
+                . "$1"
+                root=$2/versions
+                mkdir -p "$2/outside" "$root/current"
+                touch "$2/outside/kept"
+                for name in alpha-1.2.0 alpha-1.9.0 alpha-1.10.0 alpha-1.11.0 alpha-1.12.0 alpha-backup alpha_two-0.1.0 \
+                    beta-2026.11.28-0a0a0a0 beta-2026.11.30-0b0b0b0 beta-2026.12.01-0c0c0c0 beta-2026.12.02-0d0d0d0; do
+                  mkdir -p "$root/$name/bin"
+                  touch "$root/$name/bin/tool"
+                done
+                ln -s "$2/outside" "$root/alpha-1.0.0"
+                ln -s "$root/alpha-1.9.0/bin/tool" "$root/current/alpha"
+                ln -s "$root/beta-2026.12.02-0d0d0d0/bin/tool" "$root/current/beta"
+                install -m 0755 /bin/sleep "$root/beta-2026.11.28-0a0a0a0/bin/tool"
+                "$root/beta-2026.11.28-0a0a0a0/bin/tool" 300 >/dev/null 2>&1 &
+                pid=$!
+                trap 'kill "$pid" 2>/dev/null || true' EXIT
+                for _ in $(seq 100); do
+                  [[ $(readlink "/proc/$pid/exe" || true) != */beta-2026.11.28-0a0a0a0/bin/tool ]] || break
+                  sleep 0.1
+                done
+                rm() { if [[ ${*: -1} == */alpha-1.10.0 ]]; then return 1; fi; command rm "$@"; }
+                prune alpha 2 || echo "alpha status $?"
+                unset -f rm
+                prune beta 2
+                for path in "$root"/*; do echo "left ${path##*/}"; done
+                kill "$pid"
+                wait "$pid" 2>/dev/null || true
+                prune beta 2
+                [[ -f $2/outside/kept && -L $root/alpha-1.0.0 ]] && echo 'link kept'
+              - bash
+              - "{{ local_probes_render.path }}/updater.sh"
+              - "{{ local_probes_render.path }}/prune"
+          register: local_probes_prune
+          changed_when: false
+
+        - name: Assert the current, the newest two and the running version are kept, and the rest removed
+          vars:
+            local_probes_left: >-
+              {{ local_probes_prune.stdout_lines | select('match', '^left ') | map('regex_replace', '^left ', '') | sort }}
+          ansible.builtin.assert:
+            that:
+              - >-
+                local_probes_prune.stdout_lines | reject('match', '^left ') | list
+                == ['alpha: removed 1.2.0', 'alpha status 1',
+                    'beta: kept 2026.11.28-0a0a0a0 while a running process uses it', 'beta: removed 2026.11.30-0b0b0b0',
+                    'beta: removed 2026.11.28-0a0a0a0', 'link kept']
+              - >-
+                local_probes_prune.stderr_lines | select('match', '^(alpha|beta): ') | list
+                == ['alpha: could not remove 1.10.0']
+              - >-
+                local_probes_left == ['alpha-1.0.0', 'alpha-1.10.0', 'alpha-1.11.0', 'alpha-1.12.0', 'alpha-1.9.0',
+                'alpha-backup', 'alpha_two-0.1.0', 'beta-2026.11.28-0a0a0a0', 'beta-2026.12.01-0c0c0c0',
+                'beta-2026.12.02-0d0d0d0', 'current'] | sort
+            fail_msg: "{{ local_probes_prune.stdout_lines }} / {{ local_probes_prune.stderr_lines }}"
+
+        - name: List the version directories the way the check does
+          vars:
+            local_probes_find: >-
+              {{ (lookup('ansible.builtin.file', '../roles/coding_agent_updates/tasks/check.yml') | from_yaml
+                  | selectattr('name', 'equalto', 'Read the version directories') | first)['ansible.builtin.command'].argv }}
+          ansible.builtin.command:
+            argv: "{{ local_probes_find[:1] + [local_probes_render.path ~ '/prune/versions'] + local_probes_find[2:] }}"
+          register: local_probes_version_dirs
+          changed_when: false
+
+        - name: Assert the check lists the directories, not the link, and counts each CLI's versions
+          vars:
+            coding_agent_updates_tools: [codex, cursor_agent]
+            coding_agent_updates__version_dirs:
+              stdout_lines: >-
+                {{ local_probes_version_dirs.stdout_lines
+                   + ['codex-0.171.0', 'codex-0.172.0', 'codex-backup', 'cursor_agent-2026.12.02-5c6ebdc'] }}
+          ansible.builtin.assert:
+            that:
+              - >-
+                local_probes_version_dirs.stdout_lines | sort
+                == ['alpha-1.10.0', 'alpha-1.11.0', 'alpha-1.12.0', 'alpha-1.9.0', 'alpha-backup', 'alpha_two-0.1.0',
+                    'beta-2026.12.01-0c0c0c0', 'beta-2026.12.02-0d0d0d0', 'current'] | sort
+              - >-
+                coding_agent_updates__version_counts == {'codex': 2, 'cursor_agent': 1}
+            fail_msg: "{{ local_probes_version_dirs.stdout_lines }} / {{ coding_agent_updates__version_counts }}"
 
         - name: Check the agent-auth syntax
           ansible.builtin.command:
