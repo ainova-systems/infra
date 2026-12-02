@@ -59,6 +59,9 @@ A role name resolves to the project's `roles/<name>` when it exists, else to `ai
 (`ns.collection.role`) passes unchanged. Unknown keys, a duplicate, a class used as a group or a host without roles
 are refused, with every problem listed at once.
 
+A hook's `tags` select the hook and every task it includes, nested includes too: a hook tagged `always` (the default)
+runs on every apply, `--role` included, and one tagged `[my_role]` runs on a full apply and on `--role my_role`.
+
 A connect target's `ui` names loopback UIs of its host. A UI name is lowercase kebab-case and its port an integer
 from 1 to 65535; two hosts never share a UI port in one manifest, because the local port is the same as the host's.
 `command` needs `ui`, is lowercase kebab-case, is never `dev`, `ui` or `infra`, and names one target. Both keys are

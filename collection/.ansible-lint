@@ -13,3 +13,4 @@ kinds:
   - yaml: "tests/inventory.yml"
   - playbook: "tests/all-roles.yml"
   - playbook: "tests/local-probes.yml"
+  - playbook: "tests/hook-probes.yml"
