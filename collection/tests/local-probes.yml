@@ -724,7 +724,9 @@
 
         # Two CLIs under a scratch root. alpha: its current selection is older than the newest two, 1.9.0 sorts
         # before 1.10.0 only by version order, the removal of 1.10.0 fails, alpha-1.0.0 is a link out of the root and
-        # alpha-backup no version. beta: its oldest version runs (a copy of sleep), so it goes only once it has ended.
+        # alpha-backup no version. beta: its oldest version runs, so it goes only once it has ended. The running binary
+        # is a copy of bash blocked on a FIFO: a copied sleep exits at once where coreutils is a multicall binary that
+        # dispatches on its own name (uutils, Ubuntu 26.04).
         - name: Remove the versions no selection, recent release or running process needs
           ansible.builtin.command:
             expand_argument_vars: false
@@ -744,8 +746,9 @@
                 ln -s "$2/outside" "$root/alpha-1.0.0"
                 ln -s "$root/alpha-1.9.0/bin/tool" "$root/current/alpha"
                 ln -s "$root/beta-2026.12.02-0d0d0d0/bin/tool" "$root/current/beta"
-                install -m 0755 /bin/sleep "$root/beta-2026.11.28-0a0a0a0/bin/tool"
-                "$root/beta-2026.11.28-0a0a0a0/bin/tool" 300 >/dev/null 2>&1 &
+                install -m 0755 "$BASH" "$root/beta-2026.11.28-0a0a0a0/bin/tool"
+                mkfifo "$2/hold"
+                "$root/beta-2026.11.28-0a0a0a0/bin/tool" -c 'read -r _ < "$1"' tool "$2/hold" >/dev/null 2>&1 &
                 pid=$!
                 trap 'kill "$pid" 2>/dev/null || true' EXIT
                 for _ in $(seq 100); do
