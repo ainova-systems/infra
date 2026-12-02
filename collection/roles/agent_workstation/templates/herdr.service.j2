@@ -19,6 +19,8 @@ ExecStart=%h/.local/bin/herdr server
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
+# A process the kernel kills for memory ends alone; the console and the other sessions keep running.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
