@@ -30,6 +30,15 @@ coding_agent_updates__commands: >-
   {%- endfor -%}
   {{ out }}
 
+# Version directories per enabled CLI, counted by the check from the root's directory names: {name: count}.
+coding_agent_updates__version_counts: >-
+  {%- set out = {} -%}
+  {%- for tool in coding_agent_updates__tools -%}
+  {%-   set names = (coding_agent_updates__version_dirs | default({})).stdout_lines | default([]) -%}
+  {%-   set _ = out.update({tool.name: names | select('match', tool.name ~ '-[0-9]') | list | length}) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # Timer schedule: every coding_agent_updates_interval_hours from midnight, at the full hour.
 coding_agent_updates__on_calendar: >-
   *-*-* {% for hour in range(0, 24, coding_agent_updates_interval_hours | int) %}{{ '%02d' % hour }}{{ ',' if not loop.last else '' }}{% endfor %}:00:00

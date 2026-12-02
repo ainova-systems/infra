@@ -3,7 +3,8 @@
 # Coding-agent CLI updates on the {{ coding_agent_updates_channel }} channel. Every download is authenticated
 # (a GitHub release digest, the vendor's signed apt metadata, or HTTPS alone where the vendor publishes no
 # digest), unpacked and smoke-tested as nobody, and published by switching the tool's current link: running
-# sessions keep their binary. No service restart, no credential and no repository access.
+# sessions keep their binary. Older versions go once no running process executes from them. No service restart,
+# no credential and no repository access.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
@@ -12,6 +13,7 @@ state={{ coding_agent_updates_state_dir | quote }}
 channel={{ coding_agent_updates_channel | quote }}
 keyring={{ coding_agent_updates__keyring | quote }}
 apt_repo={{ coding_agent_updates_claude_repo_url | quote }}
+keep={{ coding_agent_updates_keep_versions | int }}
 
 fetch() {
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -115,6 +117,48 @@ apt_tool() (
   publish "$tool" "$version" "$stage/$tool" "$executable" "$digest" "signed-apt:$package=$candidate"
 )
 
+# Removes the version directories of a CLI that nothing needs: the one its current link points into, the newest
+# $2 by version order and every one a running process executes from stay, so a session keeps its binary and its
+# version goes in a later run. Only real directories directly under the root named <tool>-<version> are touched,
+# never through a link; a failed removal is reported, the others go on, and the status is 1.
+prune() {
+  local tool=$1 count=$2 base selected path name version target in_use i found=0 status=0
+  local -a versions=() running=()
+  base=$(realpath -e -- "$root") || { echo "$tool: cannot resolve $root" >&2; return 1; }
+  selected=$(readlink -- "$root/current/$tool" 2>/dev/null || true)
+  if [[ $selected == "$root/$tool-"*/* ]]; then selected=${selected#"$root/"}; selected=${selected%%/*}; else selected=; fi
+  for path in "$root/$tool"-*; do
+    name=${path##*/}
+    version=${name#"$tool-"}
+    [[ $version =~ ^[0-9][0-9A-Za-z.-]*$ && -d $path && ! -L $path ]] || continue
+    [[ $(realpath -e -- "$path") == "$base/$name" ]] || continue
+    versions+=("$version")
+    found=$((found + 1))
+  done
+  [[ $found -gt $count ]] || return 0
+  mapfile -t versions < <(printf '%s\n' "${versions[@]}" | LC_ALL=C sort -V)
+  # The kernel names each process's executable by its real path.
+  mapfile -t running < <(find /proc -mindepth 2 -maxdepth 2 -path '/proc/[0-9]*/exe' -printf '%l\n' 2>/dev/null)
+  for (( i = 0; i < found - count; i++ )); do
+    version=${versions[i]}
+    name=$tool-$version
+    [[ $name != "$selected" ]] || continue
+    in_use=
+    for target in "${running[@]}"; do
+      if [[ $target == "$base/$name/"* ]]; then in_use=1; break; fi
+    done
+    if [[ -n $in_use ]]; then
+      echo "$tool: kept $version while a running process uses it"
+    elif rm -rf --one-file-system -- "${base:?}/$name"; then
+      echo "$tool: removed $version"
+    else
+      echo "$tool: could not remove $version" >&2
+      status=1
+    fi
+  done
+  return "$status"
+}
+
 # Sourcing loads the functions only (tests); running updates every enabled CLI.
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 [[ $(id -u) == 0 ]] || { echo 'Run as root' >&2; exit 1; }
@@ -138,6 +182,10 @@ set +e
 (set -e; apt_tool {{ tool.name | quote }} {{ tool.package | quote }} {{ tool.executable | quote }})
 {% endif %}
 [[ $? == 0 ]] || failures=$((failures + 1))
+{% endfor %}
+# Every run removes old versions, whatever the updates did; a failed removal is reported and retried next run.
+{% for tool in coding_agent_updates__tools %}
+prune {{ tool.name | quote }} "$keep"
 {% endfor %}
 set -e
 printf '%s\n' "$failures" > "$state/failed-components"

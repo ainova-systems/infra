@@ -72,6 +72,11 @@ coding_agent_updates_wrapper_env:
   DISABLE_AUTOUPDATER: "1"
   OPENCODE_DISABLE_AUTOUPDATE: "1"
 
+# Version directories kept per CLI, newest first by version order: 2 is the current selection and the one before
+# it. Every run removes the older ones, except the one the current selection points into and any a running process
+# executes from, which a later run removes once the process has ended. An integer of at least 1.
+coding_agent_updates_keep_versions: 2
+
 # Paths owned by this role. Versions are kept side by side under the root; running sessions keep theirs.
 coding_agent_updates_root: /opt/coding-agent-updates
 coding_agent_updates_state_dir: /var/lib/coding-agent-updates
