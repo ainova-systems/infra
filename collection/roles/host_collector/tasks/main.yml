@@ -187,8 +187,9 @@
       failed_when: host_collector__id_primary.rc != 0 and not ansible_check_mode
       check_mode: false
 
-    # The journal group with the journal on, the socket's group with Docker stats on; either is taken away again when
-    # its setting is off. Other groups are kept.
+    # The journal group with the journal on, the socket's group with Docker stats on. The journal group is taken away
+    # again with the journal off; with Docker stats off, both `docker` and the socket's group are, even while the socket
+    # is absent. Other groups are kept.
     - name: Set the collector account's groups
       ansible.builtin.user:
         name: "{{ host_collector__account }}"
