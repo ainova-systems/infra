@@ -1,0 +1,8 @@
+---
+# Nothing to restart in a dry run before this version's first install.
+- name: Restart the host collector
+  ansible.builtin.systemd_service:
+    name: "{{ host_collector__service }}"
+    state: restarted
+    daemon_reload: true
+  when: not host_collector__install_pending | bool

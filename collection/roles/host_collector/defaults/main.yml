@@ -1,0 +1,55 @@
+---
+# host_collector: OpenTelemetry Collector Contrib from the upstream .deb as the package's system service. It sends the
+# host's metrics, and on request its systemd journal and container metrics, over OTLP/HTTP with basic auth to one
+# receiving organization, and listens on loopback only. The ingest token is the owner's: `sudo host-collector-token`
+# on the host stores it; Ansible never reads or writes it.
+
+# Release and the SHA-256 of its .deb, published as otelcol-contrib_<version>_linux_amd64.deb.sha256 in the GitHub
+# release open-telemetry/opentelemetry-collector-releases v<version>. A version move changes both.
+host_collector_version: "0.165.0"
+host_collector_sha256: dafb5174344dd15f339fd8208783b17122fb4cd37fa7e5461fb09d99df212b4b
+host_collector_url: >-
+  https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v{{ host_collector_version
+  }}/otelcol-contrib_{{ host_collector_version }}_linux_amd64.deb
+
+# Required. OTLP/HTTP base of the receiving organization, e.g. https://ingest.example.org/api/default; the exporter
+# appends /v1/metrics and /v1/logs. https for any host, plain http only to 127.0.0.1 or [::1]; TLS is always verified.
+host_collector_endpoint: ""
+# Required. The receiving service account's login (name@domain), sent with the token as basic auth.
+host_collector_username: ""
+
+# The token file: one line OTEL_INGEST_TOKEN=<token>, mode 0600, owned by host_collector_token_owner. systemd reads it
+# as an optional environment file, so the service runs before it exists; the check fails until it does. The role
+# creates its directory (0700, owned by the owner) when missing and never reads or writes the file itself.
+host_collector_token_file: /etc/otelcol-contrib/ingest-token.env
+host_collector_token_owner: root
+# Root-only command the owner runs as `sudo host-collector-token` to store the token (without echo) and restart the
+# collector; `--stdin` reads it from a pipe instead of the terminal.
+host_collector_token_command: /usr/local/sbin/host-collector-token
+
+# Host metrics (cpu, load, memory, paging, disk, filesystem, network, processes), scraped every interval.
+host_collector_metrics_interval: 30s
+
+# The systemd journal as logs. Off by default: the journal can hold personal data, and masking it belongs at the
+# source that logs it, so a host sends its journal only by decision.
+host_collector_journal: false
+# Lowest journal priority sent: emerg, alert, crit, err, warning, notice, info or debug.
+host_collector_journal_priority: info
+# Required when the journal is on: the log stream name, sent as the `stream-name` header of log requests, for a
+# receiver that routes logs by it.
+host_collector_log_stream: ""
+
+# Container metrics from the Docker daemon's socket at the metrics interval. Off by default: reading the socket means
+# membership in its group, which is root-equivalent on the host.
+host_collector_docker_stats: false
+host_collector_docker_socket: /var/run/docker.sock
+
+# Attributes upserted on every point and log record besides host.name, string keys and values, e.g.
+# {deployment.environment: production}.
+host_collector_resource_attributes: {}
+
+# Memory the collector keeps to (memory_limiter); systemd caps the service at twice this.
+host_collector_memory_mib: 256
+# Loopback only: the health endpoint and the collector's own metrics, both read by the check.
+host_collector_health_endpoint: 127.0.0.1:13133
+host_collector_telemetry_endpoint: 127.0.0.1:8888

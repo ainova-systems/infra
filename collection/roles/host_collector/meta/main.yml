@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: host_collector
+  namespace: ainova
+  author: Ainova Systems
+  description: Host metrics, and on request journal and container metrics, through OpenTelemetry Collector Contrib over OTLP/HTTP
+  license: MIT
+  min_ansible_version: "2.19"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+        - noble
+  galaxy_tags: [monitoring, telemetry, opentelemetry, metrics, logs]
+dependencies: []

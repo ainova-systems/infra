@@ -1306,3 +1306,565 @@
             tailscale__source_line | trim == 'deb [signed-by=/etc/apt/keyrings/tailscale-archive-keyring.gpg]
             https://pkgs.tailscale.com/stable/ubuntu resolute main'
           - tailscale__key_url == 'https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg'
+
+- name: Exercise the host_collector probes, templates and token command
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/host_collector/defaults/main.yml
+    - ../roles/host_collector/vars/main.yml
+  vars:
+    local_probes_collector_check: "{{ lookup('ansible.builtin.file', '../roles/host_collector/tasks/check.yml') | from_yaml }}"
+    local_probes_collector_token: probe-token-aaaaaaaaaaaaaaaa
+    local_probes_collector_listener: |
+      import ctypes, os, socket, sys, time
+      ctypes.CDLL(None).prctl(15, b'otelcol-contrib', 0, 0, 0)
+      loopback = socket.socket()
+      loopback.bind(('127.0.0.1', 0))
+      loopback.listen(1)
+      wide = socket.socket()
+      wide.bind(('0.0.0.0', 0))
+      wide.listen(1)
+      with open(sys.argv[1] + '.part', 'w') as ports:
+          ports.write('%d %d' % (loopback.getsockname()[1], wide.getsockname()[1]))
+      os.rename(sys.argv[1] + '.part', sys.argv[1])
+      deadline = time.time() + 60
+      while time.time() < deadline and not os.path.exists(sys.argv[1] + '.stop'):
+          time.sleep(0.1)
+    # Runs a command on a pseudo-terminal, types the token once echo is off, and prints everything the terminal showed.
+    local_probes_collector_tty: |
+      import os, pty, sys, termios, time
+      token = os.environ['LOCAL_PROBES_TOKEN'].encode()
+      pid, fd = pty.fork()
+      if pid == 0:
+          os.execvp(sys.argv[1], sys.argv[1:])
+      shown = b''
+      deadline = time.time() + 20
+      while b'(input hidden)' not in shown and time.time() < deadline:
+          try:
+              shown += os.read(fd, 1024)
+          except OSError:
+              break
+      while termios.tcgetattr(fd)[3] & termios.ECHO and time.time() < deadline:
+          time.sleep(0.05)
+      os.write(fd, token + b'\n')
+      while True:
+          try:
+              chunk = os.read(fd, 1024)
+          except OSError:
+              break
+          if not chunk:
+              break
+          shown += chunk
+      _, status = os.waitpid(pid, 0)
+      sys.stdout.write(shown.decode(errors='replace'))
+      sys.exit(os.waitstatus_to_exitcode(status))
+  tasks:
+    # Role defaults and vars arrive as vars_files, which outrank play vars: fixtures are facts.
+    - name: Set the collector fixtures
+      ansible.builtin.set_fact:
+        host_collector_endpoint: https://ingest.example.invalid/api/default
+        host_collector_username: collector@example.invalid
+        host_collector_log_stream: host_journal
+
+    - name: Assert the endpoint rule takes https anywhere and plain http to loopback only
+      vars:
+        local_probes_collector_assert: "{{ lookup('ansible.builtin.file', '../roles/host_collector/tasks/assert.yml') | from_yaml }}"
+        local_probes_condition: >-
+          {{ (local_probes_collector_assert | selectattr('name', 'equalto', 'Assert host_collector inputs') | first)
+             ['ansible.builtin.assert'].that | select('search', '^host_collector_endpoint is match') | first }}
+        local_probes_pattern: "{{ (local_probes_condition.split(\"match('\") | last)[:-2] }}"
+      ansible.builtin.assert:
+        that:
+          - (item.url is match(local_probes_pattern)) == item.ok
+        fail_msg: "{{ item.url }} {{ 'refused' if item.ok else 'accepted' }} by {{ local_probes_pattern }}"
+      loop:
+        - {url: https://ingest.example.invalid/api/default, ok: true}
+        - {url: "https://ingest.example.invalid:5443", ok: true}
+        - {url: "http://127.0.0.1:5080/api/default", ok: true}
+        - {url: "http://[::1]:5080/api/default", ok: true}
+        - {url: http://ingest.example.invalid/api/default, ok: false}
+        - {url: "http://localhost:5080/api/default", ok: false}
+        - {url: http://127.0.0.1.example.invalid/api, ok: false}
+        - {url: "https://user:secret@ingest.example.invalid/api", ok: false}
+        - {url: https://ingest.example.invalid/api/default/, ok: false}
+        - {url: "https://ingest.example.invalid/api?org=default", ok: false}
+        - {url: "", ok: false}
+      loop_control:
+        label: "{{ item.url }}"
+
+    - name: Assert the default configuration sends host metrics only and listens on loopback only
+      vars:
+        local_probes_config: "{{ lookup('ansible.builtin.template', '../roles/host_collector/templates/config.yaml.j2') | from_yaml }}"
+        local_probes_reader: "{{ local_probes_config.service.telemetry.metrics.readers[0].pull.exporter.prometheus }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_config.service.pipelines.keys() | list == ['metrics']
+          - local_probes_config.service.pipelines.metrics.receivers == ['hostmetrics']
+          - local_probes_config.service.pipelines.metrics.processors == ['memory_limiter', 'resourcedetection', 'batch']
+          - local_probes_config.service.pipelines.metrics.exporters == ['otlphttp/host_collector']
+          - local_probes_config.receivers.keys() | list == ['hostmetrics']
+          - >-
+            local_probes_config.receivers.hostmetrics.scrapers.keys() | sort
+            == ['cpu', 'disk', 'filesystem', 'load', 'memory', 'network', 'paging', 'processes']
+          - local_probes_config.receivers.hostmetrics.collection_interval == '30s'
+          - local_probes_config.exporters.keys() | list == ['otlphttp/host_collector']
+          - >-
+            local_probes_config.exporters['otlphttp/host_collector']
+            == {'endpoint': 'https://ingest.example.invalid/api/default', 'auth': {'authenticator': 'basicauth/host_collector'}}
+          - >-
+            local_probes_config.extensions['basicauth/host_collector'].client_auth
+            == {'username': 'collector@example.invalid', 'password': '${env:OTEL_INGEST_TOKEN}'}
+          - local_probes_config.extensions.health_check.endpoint == '127.0.0.1:13133'
+          - >-
+            local_probes_config.processors.resourcedetection == {'detectors': ['system'], 'system': {'hostname_sources': ['os']}}
+          - "'resource' not in local_probes_config.processors"
+          - local_probes_config.processors.memory_limiter.limit_mib == 256
+          - local_probes_config.processors.memory_limiter.spike_limit_mib == 64
+          - >-
+            local_probes_reader == {'host': '127.0.0.1', 'port': 8888, 'without_scope_info': true,
+                                    'without_type_suffix': true, 'without_units': true}
+          - local_probes_config.service.telemetry.metrics.level == 'normal'
+        fail_msg: "{{ local_probes_config | to_json }}"
+
+    - name: Assert the configuration with the journal, container metrics and attributes on
+      vars:
+        local_probes_config: >-
+          {{ lookup('ansible.builtin.template', '../roles/host_collector/templates/config.yaml.j2',
+                    template_vars={'host_collector_journal': true, 'host_collector_docker_stats': true,
+                                   'host_collector_journal_priority': 'warning', 'host_collector_metrics_interval': '1m',
+                                   'host_collector_telemetry_endpoint': '[::1]:8889',
+                                   'host_collector_resource_attributes': {'team': 'ops', 'deployment.environment': 'production'}})
+             | from_yaml }}
+        local_probes_processors: [memory_limiter, resourcedetection, resource, batch]
+      ansible.builtin.assert:
+        that:
+          - local_probes_config.service.pipelines.metrics.receivers == ['hostmetrics', 'docker_stats']
+          - local_probes_config.service.pipelines.metrics.processors == local_probes_processors
+          - >-
+            local_probes_config.service.pipelines.logs
+            == {'receivers': ['journald'], 'processors': local_probes_processors, 'exporters': ['otlphttp/host_collector_logs']}
+          - >-
+            local_probes_config.receivers.docker_stats == {'endpoint': 'unix:///var/run/docker.sock', 'collection_interval': '1m'}
+          - >-
+            local_probes_config.receivers.journald == {'directory': '/var/log/journal', 'priority': 'warning', 'start_at': 'end'}
+          - "'headers' not in local_probes_config.exporters['otlphttp/host_collector']"
+          - >-
+            local_probes_config.exporters['otlphttp/host_collector_logs'].headers == {'stream-name': 'host_journal'}
+          - >-
+            local_probes_config.exporters['otlphttp/host_collector_logs'].auth == {'authenticator': 'basicauth/host_collector'}
+          - >-
+            local_probes_config.processors.resource.attributes
+            == [{'key': 'deployment.environment', 'value': 'production', 'action': 'upsert'},
+                {'key': 'team', 'value': 'ops', 'action': 'upsert'}]
+          - local_probes_config.service.telemetry.metrics.readers[0].pull.exporter.prometheus.host == '::1'
+          - local_probes_config.service.telemetry.metrics.readers[0].pull.exporter.prometheus.port == 8889
+          # No receiver listens: the only receiver endpoint is the Docker socket.
+          - >-
+            local_probes_config.receivers.values() | selectattr('endpoint', 'defined') | map(attribute='endpoint')
+            | reject('match', '^unix://') | list | length == 0
+        fail_msg: "{{ local_probes_config | to_json }}"
+
+    - name: Assert the drop-in loads the token file as optional and caps memory at twice the limit
+      vars:
+        local_probes_dropin: "{{ lookup('ansible.builtin.template', '../roles/host_collector/templates/host-collector.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_dropin.splitlines() | reject('match', '^#') | list
+            == ['[Service]', 'EnvironmentFile=-/etc/otelcol-contrib/ingest-token.env', 'MemoryMax=512M']
+        fail_msg: "{{ local_probes_dropin }}"
+
+    - name: Assert the token command is named by name on sudo's path and by path elsewhere
+      vars:
+        host_collector_token_command: "{{ item.command }}"
+      ansible.builtin.assert:
+        that:
+          - host_collector__token_hint == item.hint
+        fail_msg: "got {{ host_collector__token_hint }}"
+      loop:
+        - {command: /usr/local/sbin/host-collector-token, hint: sudo host-collector-token}
+        - {command: /opt/collector/bin/store-token, hint: sudo /opt/collector/bin/store-token}
+      loop_control:
+        label: "{{ item.command }}"
+
+    - name: Assert the groups the journal and Docker settings add and take away
+      vars:
+        host_collector_journal: "{{ item.journal }}"
+        host_collector_docker_stats: "{{ item.docker }}"
+        host_collector__docker_socket_stat: {stat: "{{ item.socket }}"}
+        host_collector__id_groups: {stdout: otelcol-contrib systemd-journal adm docker}
+        host_collector__id_primary: {stdout: "otelcol-contrib\n"}
+      ansible.builtin.assert:
+        that:
+          - host_collector__groups_wanted == item.wanted
+          - host_collector__groups_unwanted == item.unwanted
+          - host_collector__groups_now | sort == ['adm', 'docker', 'systemd-journal']
+        fail_msg: "wanted {{ host_collector__groups_wanted }}, unwanted {{ host_collector__groups_unwanted }}, now {{ host_collector__groups_now }}"
+      loop:
+        - {journal: true, docker: true, socket: {exists: true, gr_name: docker}, wanted: [systemd-journal, docker], unwanted: []}
+        - {journal: false, docker: false, socket: {exists: true, gr_name: docker}, wanted: [], unwanted: [systemd-journal, docker]}
+        # No socket, as with Docker stopped: the docker group granted earlier is still taken away.
+        - {journal: false, docker: false, socket: {exists: false}, wanted: [], unwanted: [systemd-journal, docker]}
+        - {journal: true, docker: false, socket: {exists: false}, wanted: [systemd-journal], unwanted: [docker]}
+        - {journal: true, docker: false, socket: {exists: true, gr_name: dockerroot}, wanted: [systemd-journal], unwanted: [docker, dockerroot]}
+        - {journal: true, docker: true, socket: {exists: true, gr_name: dockerroot}, wanted: [systemd-journal, dockerroot], unwanted: []}
+      loop_control:
+        label: "journal {{ item.journal }}, docker {{ item.docker }}, socket {{ item.socket.exists }}"
+
+    - name: Assert the accepted metric points are read from the collector's own metrics
+      vars:
+        host_collector__telemetry: {content: "{{ item.content }}"}
+      ansible.builtin.assert:
+        that:
+          - host_collector__sent_points | int == item.points
+        fail_msg: "read {{ host_collector__sent_points }} from {{ item.content }}"
+      loop:
+        - points: 1234
+          content: |
+            # HELP otelcol_exporter_sent_metric_points Number of metric points successfully sent to destination. [Alpha]
+            # TYPE otelcol_exporter_sent_metric_points counter
+            otelcol_exporter_sent_metric_points{exporter="otlphttp/host_collector"} 1234
+            otelcol_exporter_sent_metric_points{exporter="otlphttp/host_collector_logs"} 99
+            otelcol_exporter_send_failed_metric_points{exporter="otlphttp/host_collector"} 5
+        - points: 1500000
+          content: |
+            otelcol_exporter_sent_metric_points_total{exporter="otlphttp/host_collector",service_name="otelcol-contrib"} 1.5e+06
+        - points: 0
+          content: |
+            otelcol_exporter_sent_metric_points{exporter="otlphttp/host_collector_logs"} 99
+            otelcol_exporter_send_failed_metric_points{exporter="otlphttp/host_collector"} 17
+        - points: 0
+          content: ""
+      loop_control:
+        label: "{{ item.points }}"
+
+    # The wording of the exporter helper of collector v0.165.0: retry_sender.go, queue_sender.go and base_exporter.go.
+    - name: Assert only exports that lost data are counted, not retries
+      vars:
+        host_collector__journal_read:
+          stdout_lines:
+            - >-
+              2026-12-02T06:00:01.100Z info internal/retry_sender.go:136 Exporting failed. Will retry the request after
+              interval. {"otelcol.component.id": "otlphttp/host_collector", "error": "failed to make an HTTP request: dial
+              tcp 192.0.2.10:443: connect: network is unreachable", "interval": "5.2s"}
+            - >-
+              2026-12-02T06:00:02.100Z info internal/retry_sender.go:136 Exporting failed. Will retry the request after
+              interval. {"error": "error exporting items, request to https://ingest.example.invalid/api/default/v1/metrics
+              responded with HTTP Status Code 503", "interval": "7.9s"}
+            - >-
+              2026-12-02T06:01:00.000Z error internal/queue_sender.go:57 Exporting failed. Dropping data. {"error": "not
+              retryable error: Permanent error: rpc error: code = Unauthenticated desc = error exporting items, request to
+              https://ingest.example.invalid/api/default/v1/metrics responded with HTTP Status Code 401", "dropped_items": 42}
+            - >-
+              2026-12-02T06:06:00.000Z error internal/queue_sender.go:57 Exporting failed. Dropping data. {"error": "no
+              more retries left: error exporting items, request to https://ingest.example.invalid/api/default/v1/metrics
+              responded with HTTP Status Code 503", "dropped_items": 42}
+            - >-
+              2026-12-02T06:07:00.000Z error internal/base_exporter.go:143 Exporting failed. Rejecting data. {"error":
+              "sending queue is full", "rejected_items": 42}
+            - 2026-12-02T06:08:00.000Z info service@v0.165.0/service.go:252 Everything is ready. Begin running and processing data.
+      ansible.builtin.assert:
+        that:
+          - host_collector__export_losses | length == 3
+          - host_collector__export_losses | select('search', 'Will retry') | list | length == 0
+        fail_msg: "{{ host_collector__export_losses }}"
+
+    # A loss logged by an earlier run, such as the first export before the token was stored, must not fail the check
+    # after the token command restarted the collector: the journal is read by the running service's invocation only.
+    - name: Assert the journal is read for the running service's invocation only
+      vars:
+        local_probes_journal_task: >-
+          {{ local_probes_collector_check
+             | selectattr('name', 'equalto', "Read the collector's journal of its current run in the last ten minutes") | first }}
+        host_collector__unit: {stdout_lines: "{{ item.lines }}"}
+      ansible.builtin.assert:
+        that:
+          - host_collector__invocation == item.invocation
+          - local_probes_journal_task['ansible.builtin.command'].argv[1] is match('^_SYSTEMD_INVOCATION_ID=')
+          - "'--unit' not in local_probes_journal_task['ansible.builtin.command'].argv | join(' ')"
+          - local_probes_journal_task.when is search('host_collector__invocation')
+        fail_msg: "invocation {{ host_collector__invocation }} from {{ item.lines }}"
+      loop:
+        - lines: [ActiveState=active, UnitFileState=enabled, InvocationID=4f3c1b2a9d8e47f6a5b4c3d2e1f0a9b8]
+          invocation: 4f3c1b2a9d8e47f6a5b4c3d2e1f0a9b8
+        - lines: [ActiveState=inactive, UnitFileState=enabled, InvocationID=]
+          invocation: ""
+      loop_control:
+        label: "{{ item.invocation or 'not running' }}"
+
+    - name: Assert the collector's listening sockets are parsed and the ones beyond loopback named
+      vars:
+        host_collector__ss:
+          stdout_lines:
+            - tcp   LISTEN 0      4096       127.0.0.1:13133      0.0.0.0:*    users:(("otelcol-contrib",pid=812,fd=9))
+            - tcp   LISTEN 0      4096           [::1]:8888          [::]:*    users:(("otelcol-contrib",pid=812,fd=10))
+            - tcp   LISTEN 0      4096         0.0.0.0:4317       0.0.0.0:*    users:(("otelcol-contrib",pid=812,fd=11))
+            - tcp   LISTEN 0      4096               *:4318             *:*    users:(("otelcol-contrib",pid=812,fd=12))
+            - udp   UNCONN 0      0      127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=500,fd=13))
+            - tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=600,fd=3))
+      ansible.builtin.assert:
+        that:
+          - host_collector__listening == ['127.0.0.1:13133', '[::1]:8888', '0.0.0.0:4317', '*:4318']
+          - host_collector__exposed == ['0.0.0.0:4317', '*:4318']
+        fail_msg: "listening {{ host_collector__listening }}, exposed {{ host_collector__exposed }}"
+
+    - name: Run the package probe of the check against an installed package
+      vars:
+        local_probes_argv: >-
+          {{ (local_probes_collector_check | selectattr('name', 'equalto', 'Read the installed collector') | first)
+             ['ansible.builtin.command'].argv }}
+      ansible.builtin.command:
+        argv: "{{ (local_probes_argv | list)[:-1] + ['dpkg'] }}"
+        expand_argument_vars: false
+      register: local_probes_collector_dpkg
+      changed_when: false
+
+    - name: Assert the package probe prints the version and the installed status
+      ansible.builtin.assert:
+        that:
+          - local_probes_collector_dpkg.stdout is match('^\S+ install ok installed$')
+        fail_msg: "got {{ local_probes_collector_dpkg.stdout }}"
+
+    - name: Find the platform tools of the remaining probes
+      ansible.builtin.command:
+        expand_argument_vars: false
+        argv: [sh, -c, 'for tool in ss systemctl journalctl; do command -v "$tool" >/dev/null && echo "$tool"; done; true']
+      register: local_probes_collector_tools
+      changed_when: false
+
+    - name: Run the service and journal probes of the check where the control node runs systemd
+      when: "'systemctl' in local_probes_collector_tools.stdout_lines and 'journalctl' in local_probes_collector_tools.stdout_lines"
+      block:
+        - name: Run the service probe for the journal service
+          vars:
+            local_probes_argv: >-
+              {{ (local_probes_collector_check | selectattr('name', 'equalto', 'Read the collector service') | first)
+                 ['ansible.builtin.command'].argv }}
+          ansible.builtin.command:
+            argv: "{{ (local_probes_argv | list)[:2] + ['systemd-journald.service'] + (local_probes_argv | list)[3:] }}"
+          register: local_probes_collector_unit
+          changed_when: false
+
+        - name: Run the journal probe for the journal service's current run
+          vars:
+            local_probes_argv: >-
+              {{ (local_probes_collector_check
+                  | selectattr('name', 'equalto', "Read the collector's journal of its current run in the last ten minutes")
+                  | first)['ansible.builtin.command'].argv }}
+            local_probes_invocation: >-
+              {{ local_probes_collector_unit.stdout_lines | select('match', '^InvocationID=') | first | regex_replace('^InvocationID=', '') }}
+          ansible.builtin.command:
+            argv: "{{ (local_probes_argv | list)[:1] + ['_SYSTEMD_INVOCATION_ID=' ~ local_probes_invocation] + (local_probes_argv | list)[2:] }}"
+          register: local_probes_collector_journal
+          changed_when: false
+          # An account outside the journal groups may read no journal file; a refused option still fails.
+          failed_when: >-
+            local_probes_collector_journal.rc != 0
+            and local_probes_collector_journal.stderr is not search('[Pp]ermission|No journal files')
+
+        - name: Assert the service probe reads each property
+          ansible.builtin.assert:
+            that:
+              - local_probes_collector_unit.stdout_lines | select('match', '^(ActiveState|UnitFileState)=') | list | length == 2
+              - local_probes_collector_unit.stdout_lines | select('match', '^InvocationID=[0-9a-f]{32}$') | list | length == 1
+            fail_msg: "{{ local_probes_collector_unit.stdout_lines }}"
+
+    - name: Run the socket probe of the check against a listener named like the collector
+      when: "'ss' in local_probes_collector_tools.stdout_lines"
+      block:
+        - name: Create a scratch directory for the socket probe
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .collector-probe
+          register: local_probes_collector_dir
+
+        - name: Listen on loopback and on every interface as otelcol-contrib
+          ansible.builtin.command:
+            argv: [python3, -c, "{{ local_probes_collector_listener }}", "{{ local_probes_collector_dir.path }}/ports"]
+          async: 90
+          poll: 0
+          changed_when: false
+
+        - name: Wait for the listener's ports
+          ansible.builtin.wait_for:
+            path: "{{ local_probes_collector_dir.path }}/ports"
+            timeout: 30
+
+        - name: Run the socket probe
+          ansible.builtin.command:
+            argv: "{{ host_collector__ss_argv }}"
+          register: host_collector__ss
+          changed_when: false
+
+        - name: Assert the probe finds both sockets and names the one beyond loopback
+          vars:
+            local_probes_ports: "{{ lookup('ansible.builtin.file', local_probes_collector_dir.path ~ '/ports').split() }}"
+          ansible.builtin.assert:
+            that:
+              - ('127.0.0.1:' ~ local_probes_ports[0]) in host_collector__listening
+              - ('0.0.0.0:' ~ local_probes_ports[1]) in host_collector__listening
+              - host_collector__exposed == ['0.0.0.0:' ~ local_probes_ports[1]]
+            fail_msg: "ports {{ local_probes_ports }}: listening {{ host_collector__listening }} from {{ host_collector__ss.stdout_lines }}"
+      always:
+        - name: Stop the listener
+          ansible.builtin.file:
+            path: "{{ local_probes_collector_dir.path }}/ports.stop"
+            state: touch
+            mode: "0600"
+          when: local_probes_collector_dir.path is defined
+
+        - name: Remove the socket probe directory
+          ansible.builtin.file:
+            path: "{{ local_probes_collector_dir.path }}"
+            state: absent
+          when: local_probes_collector_dir.path is defined
+
+    # The token command as root would run it: id, runuser and systemctl are stand-ins, and the token owner is the
+    # control node's own account.
+    - name: Run the token command over refused and accepted input
+      block:
+        - name: Create a scratch directory for the token command
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .token-probe
+          register: local_probes_token_dir
+
+        - name: Read the control node account
+          ansible.builtin.command:
+            argv: [id, -un]
+          register: local_probes_account
+          changed_when: false
+
+        - name: Create the stand-in and token directories
+          ansible.builtin.file:
+            path: "{{ local_probes_token_dir.path }}/{{ item }}"
+            state: directory
+            mode: "0700"
+          loop: [bin, tokens]
+
+        - name: Render the token command and its stand-ins
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ local_probes_token_dir.path }}/{{ item.path }}"
+            mode: "0755"
+          loop:
+            - path: host-collector-token
+              content: >-
+                {{ lookup('ansible.builtin.template', '../roles/host_collector/templates/host-collector-token.sh.j2',
+                          template_vars={'host_collector_token_file': local_probes_token_dir.path ~ '/tokens/ingest-token.env',
+                                         'host_collector_token_owner': local_probes_account.stdout}) }}
+            - path: bin/id
+              content: "#!/bin/sh\nif [ \"$1\" = -u ]; then echo 0; else exec /usr/bin/id \"$@\"; fi\n"
+            - path: bin/runuser
+              content: "#!/bin/sh\n[ \"$1\" = -u ] && [ \"$3\" = -- ] || exit 9\nshift 3\nexec \"$@\"\n"
+            - path: bin/systemctl
+              content: "#!/bin/sh\necho \"systemctl $*\" >> \"$STUB_LOG\"\n"
+          loop_control:
+            label: "{{ item.path }}"
+
+        - name: Check the token command syntax
+          ansible.builtin.command:
+            argv: [bash, -n, "{{ local_probes_token_dir.path }}/host-collector-token"]
+          changed_when: false
+
+        - name: Run the token command with input it refuses
+          ansible.builtin.command:
+            argv: "{{ ['bash', local_probes_token_dir.path ~ '/host-collector-token'] + item.args }}"
+            stdin: "{{ item.input }}"
+          environment:
+            PATH: "{{ local_probes_token_dir.path }}/bin:/usr/bin:/bin"
+            STUB_LOG: "{{ local_probes_token_dir.path }}/calls.log"
+          register: local_probes_token_refused
+          changed_when: false
+          failed_when: false
+          loop:
+            - {case: no terminal, args: [], input: "{{ local_probes_collector_token }}", rc: 2}
+            - {case: token as argument, args: ["{{ local_probes_collector_token }}"], input: "", rc: 2}
+            - {case: two arguments, args: [--stdin, "{{ local_probes_collector_token }}"], input: "", rc: 2}
+            - {case: empty, args: [--stdin], input: "", rc: 1}
+            - {case: too short, args: [--stdin], input: probe-token-0, rc: 1}
+            - {case: space, args: [--stdin], input: probe token 0000000000, rc: 1}
+            - {case: two lines, args: [--stdin], input: "probe-token-0000000000\nprobe-token-1111111111", rc: 1}
+          loop_control:
+            label: "{{ item.case }}"
+
+        - name: Read the token file after the refused input
+          ansible.builtin.stat:
+            path: "{{ local_probes_token_dir.path }}/tokens/ingest-token.env"
+          register: local_probes_token_after_refused
+
+        - name: Assert refused input changes nothing, restarts nothing and is never printed
+          ansible.builtin.assert:
+            that:
+              - item.rc == item.item.rc
+              - (item.stdout ~ item.stderr) is not search('probe-token-[0-9a]')
+              - (item.stdout ~ item.stderr) is not search('probe token')
+              - not local_probes_token_after_refused.stat.exists
+              - not (local_probes_token_dir.path ~ '/calls.log') is exists
+            fail_msg: "{{ item.item.case }}: rc {{ item.rc }}, {{ item.stderr }}"
+          loop: "{{ local_probes_token_refused.results }}"
+          loop_control:
+            label: "{{ item.item.case }}"
+
+        - name: Run the token command from a pipe, twice
+          ansible.builtin.command:
+            argv: [bash, "{{ local_probes_token_dir.path }}/host-collector-token", --stdin]
+            stdin: "{{ item }}"
+          environment:
+            PATH: "{{ local_probes_token_dir.path }}/bin:/usr/bin:/bin"
+            STUB_LOG: "{{ local_probes_token_dir.path }}/calls.log"
+          register: local_probes_token_piped
+          changed_when: false
+          loop: [probe-token-bbbbbbbbbbbbbbbb, "{{ local_probes_collector_token }}"]
+
+        # The interpreter by its absolute path: the stand-in PATH below holds only /usr/bin and /bin, and a control
+        # container's Python lives in /usr/local/bin.
+        - name: Run the token command on a terminal
+          ansible.builtin.command:
+            argv: ["{{ ansible_playbook_python }}", -c, "{{ local_probes_collector_tty }}", bash, "{{ local_probes_token_dir.path }}/host-collector-token"]
+          environment:
+            PATH: "{{ local_probes_token_dir.path }}/bin:/usr/bin:/bin"
+            STUB_LOG: "{{ local_probes_token_dir.path }}/calls.log"
+            LOCAL_PROBES_TOKEN: probe-token-cccccccccccccccc
+          register: local_probes_token_tty
+          changed_when: false
+
+        - name: List the token directory
+          ansible.builtin.command:
+            argv: [ls, -A, "{{ local_probes_token_dir.path }}/tokens"]
+          register: local_probes_token_listing
+          changed_when: false
+
+        - name: Read the stored token file
+          ansible.builtin.stat:
+            path: "{{ local_probes_token_dir.path }}/tokens/ingest-token.env"
+          register: local_probes_token_stored
+
+        - name: Assert each run replaced the file whole, 0600, restarted the collector and never showed the token
+          vars:
+            local_probes_restarts: "{{ lookup('ansible.builtin.file', local_probes_token_dir.path ~ '/calls.log').splitlines() }}"
+            local_probes_stored: "{{ lookup('ansible.builtin.file', local_probes_token_dir.path ~ '/tokens/ingest-token.env') }}"
+          ansible.builtin.assert:
+            that:
+              - local_probes_stored == 'OTEL_INGEST_TOKEN=probe-token-cccccccccccccccc'
+              - local_probes_token_stored.stat.mode == '0600'
+              - local_probes_token_stored.stat.pw_name == local_probes_account.stdout
+              - local_probes_token_listing.stdout_lines == ['ingest-token.env']
+              - local_probes_restarts == ['systemctl restart otelcol-contrib.service'] * 3
+              - local_probes_token_piped.results | map(attribute='stdout') | select('search', 'stored the ingest token') | list | length == 2
+              - (local_probes_token_piped.results | map(attribute='stdout') | join(' ')) is not search('probe-token')
+              - local_probes_token_tty.stdout is search('input hidden')
+              - local_probes_token_tty.stdout is search('stored the ingest token')
+              - local_probes_token_tty.stdout is not search('probe-token')
+            fail_msg: >-
+              stored {{ local_probes_token_stored.stat.mode | default('nothing') }}, files
+              {{ local_probes_token_listing.stdout_lines }}, calls {{ local_probes_restarts }}, terminal
+              {{ local_probes_token_tty.stdout }}
+      always:
+        - name: Remove the token command directory
+          ansible.builtin.file:
+            path: "{{ local_probes_token_dir.path }}"
+            state: absent
+          when: local_probes_token_dir.path is defined
