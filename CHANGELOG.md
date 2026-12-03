@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `host_collector` README: the `main` row says that with container metrics off the collector account leaves both `docker` and the socket's group, also while the socket is absent.
+
 ## [0.5.8] - 2026-12-03
 
 ### Added
