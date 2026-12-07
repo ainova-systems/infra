@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type StdioOptions } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -32,6 +32,18 @@ export interface RunResult {
 /** The path form the runner needs: Linux paths under WSL on Windows, unchanged on Linux. */
 export function linuxPath(path: string): string {
   return isWindows ? toLinuxPath(path) : path;
+}
+
+/**
+ * The runner's stdin, stdout and stderr. Its stdout is a pipe when it is captured. On Windows, wsl.exe inherits this
+ * process's stdout or stderr only when that is a terminal; any other one, a pipe or a file, it gets as a pipe of its
+ * own that runRunner copies through. Handed a stream this process holds open on a Git Bash pipe (`infra trust <host>
+ * | tail`), wsl.exe makes Node exit with an access violation while the runner still runs, with no message: the run
+ * ends after the Linux half. A terminal stays inherited, so Ansible still sees one.
+ */
+export function runnerStdio(windows: boolean, capture: boolean, terminal: { stdout: boolean; stderr: boolean }): StdioOptions {
+  const inherit = (isTerminal: boolean): 'inherit' | 'pipe' => (!windows || isTerminal ? 'inherit' : 'pipe');
+  return ['inherit', capture ? 'pipe' : inherit(terminal.stdout), inherit(terminal.stderr)];
 }
 
 /**
@@ -81,11 +93,18 @@ export async function runRunner(request: RunRequest): Promise<RunResult> {
 
   try {
     return await new Promise<RunResult>((done, failed) => {
-      const child = spawn(command, argv, { env, stdio: ['inherit', request.capture ? 'pipe' : 'inherit', 'inherit'] });
+      const capture = request.capture ?? false;
+      const stdio = runnerStdio(isWindows, capture, { stdout: process.stdout.isTTY === true, stderr: process.stderr.isTTY === true });
+      const child = spawn(command, argv, { env, stdio });
       let stdout = '';
-      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
-        stdout += chunk;
-      });
+      if (capture) {
+        child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+          stdout += chunk;
+        });
+      } else {
+        child.stdout?.pipe(process.stdout, { end: false });
+      }
+      child.stderr?.pipe(process.stderr, { end: false });
       child.on('error', (error) => failed(new InfraError(`cannot start ${command}: ${error.message}${isWindows ? ' (is WSL installed?)' : ''}`)));
       child.on('close', (code, signal) => done({ code: code ?? (signal ? 130 : 1), stdout }));
     });

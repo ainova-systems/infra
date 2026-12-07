@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { keyFingerprint } from './known-hosts.ts';
-import { RUNNER } from './runner.ts';
+import { RUNNER, runnerStdio } from './runner.ts';
 import { hashedName, hostKeyLine } from './test-support.ts';
 import { isWindows } from './util.ts';
 
@@ -332,4 +332,21 @@ test('the runner stops before any run, and keeps no cache, when ansible-galaxy i
     assert.equal(existsSync(deps), false);
     assert.deepEqual(runs(), []);
   });
+});
+
+test('on Windows wsl.exe inherits a terminal but gets its own pipe for any other stdout or stderr', () => {
+  const terminal = { stdout: true, stderr: true };
+  const piped = { stdout: false, stderr: false };
+  assert.deepEqual(runnerStdio(true, false, terminal), ['inherit', 'inherit', 'inherit']);
+  // Output piped from Git Bash (infra trust <host> | tail): handing wsl.exe those streams makes Node exit mid-run.
+  assert.deepEqual(runnerStdio(true, false, piped), ['inherit', 'pipe', 'pipe']);
+  assert.deepEqual(runnerStdio(true, true, piped), ['inherit', 'pipe', 'pipe']);
+  assert.deepEqual(runnerStdio(true, true, terminal), ['inherit', 'pipe', 'inherit']);
+  assert.deepEqual(runnerStdio(true, false, { stdout: true, stderr: false }), ['inherit', 'inherit', 'pipe']);
+});
+
+test('on Linux the runner inherits stdout and stderr, piped or not, and stdout is a pipe only when captured', () => {
+  const piped = { stdout: false, stderr: false };
+  assert.deepEqual(runnerStdio(false, false, piped), ['inherit', 'inherit', 'inherit']);
+  assert.deepEqual(runnerStdio(false, true, piped), ['inherit', 'pipe', 'inherit']);
 });
