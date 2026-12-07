@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { keyFingerprint } from './known-hosts.ts';
-import { RUNNER, runnerStdio } from './runner.ts';
+import { RUNNER, relayRunnerOutput, runnerStdio } from './runner.ts';
 import { hashedName, hostKeyLine } from './test-support.ts';
 import { isWindows } from './util.ts';
 
@@ -349,4 +350,25 @@ test('on Linux the runner inherits stdout and stderr, piped or not, and stdout i
   const piped = { stdout: false, stderr: false };
   assert.deepEqual(runnerStdio(false, false, piped), ['inherit', 'inherit', 'inherit']);
   assert.deepEqual(runnerStdio(false, true, piped), ['inherit', 'pipe', 'inherit']);
+});
+
+// What makes a piped run on Windows complete: the runner's own pipes reach this process's streams, on any OS.
+test("the runner's piped stdout and stderr are copied through, and a captured stdout is collected instead", async () => {
+  const run = async (capture: boolean) => {
+    const child = spawn(process.execPath, ['-e', "process.stdout.write('out-line'); process.stderr.write('err-line')"], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const out = new PassThrough();
+    const err = new PassThrough();
+    let outText = '';
+    let errText = '';
+    out.on('data', (chunk: Buffer) => (outText += chunk.toString()));
+    err.on('data', (chunk: Buffer) => (errText += chunk.toString()));
+    const captured = relayRunnerOutput(child, capture, out, err);
+    await new Promise((done) => child.on('close', done));
+    await new Promise((done) => setImmediate(done));
+    return { outText, errText, captured: captured(), outOpen: out.writable, errOpen: err.writable };
+  };
+  assert.deepEqual(await run(false), { outText: 'out-line', errText: 'err-line', captured: '', outOpen: true, errOpen: true });
+  assert.deepEqual(await run(true), { outText: '', errText: 'err-line', captured: 'out-line', outOpen: true, errOpen: true });
 });

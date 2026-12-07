@@ -2,6 +2,7 @@ import { spawn, type StdioOptions } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { Bundle } from './generate.ts';
 import type { Lock } from './lock.ts';
@@ -44,6 +45,28 @@ export function linuxPath(path: string): string {
 export function runnerStdio(windows: boolean, capture: boolean, terminal: { stdout: boolean; stderr: boolean }): StdioOptions {
   const inherit = (isTerminal: boolean): 'inherit' | 'pipe' => (!windows || isTerminal ? 'inherit' : 'pipe');
   return ['inherit', capture ? 'pipe' : inherit(terminal.stdout), inherit(terminal.stderr)];
+}
+
+/**
+ * Wires the runner's piped streams (runnerStdio): a captured stdout is collected, any other piped stdout or stderr is
+ * copied to `out` or `err`, which stay open after the runner ends. Returns what was captured so far.
+ */
+export function relayRunnerOutput(
+  child: { stdout: Readable | null; stderr: Readable | null },
+  capture: boolean,
+  out: Writable,
+  err: Writable,
+): () => string {
+  let stdout = '';
+  if (capture) {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+  } else {
+    child.stdout?.pipe(out, { end: false });
+  }
+  child.stderr?.pipe(err, { end: false });
+  return () => stdout;
 }
 
 /**
@@ -96,17 +119,9 @@ export async function runRunner(request: RunRequest): Promise<RunResult> {
       const capture = request.capture ?? false;
       const stdio = runnerStdio(isWindows, capture, { stdout: process.stdout.isTTY === true, stderr: process.stderr.isTTY === true });
       const child = spawn(command, argv, { env, stdio });
-      let stdout = '';
-      if (capture) {
-        child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
-          stdout += chunk;
-        });
-      } else {
-        child.stdout?.pipe(process.stdout, { end: false });
-      }
-      child.stderr?.pipe(process.stderr, { end: false });
+      const captured = relayRunnerOutput(child, capture, process.stdout, process.stderr);
       child.on('error', (error) => failed(new InfraError(`cannot start ${command}: ${error.message}${isWindows ? ' (is WSL installed?)' : ''}`)));
-      child.on('close', (code, signal) => done({ code: code ?? (signal ? 130 : 1), stdout }));
+      child.on('close', (code, signal) => done({ code: code ?? (signal ? 130 : 1), stdout: captured() }));
     });
   } finally {
     if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
