@@ -49,7 +49,9 @@ export function runnerStdio(windows: boolean, capture: boolean, terminal: { stdo
 
 /**
  * Wires the runner's piped streams (runnerStdio): a captured stdout is collected, any other piped stdout or stderr is
- * copied to `out` or `err`, which stay open after the runner ends. Returns what was captured so far.
+ * copied to `out` or `err`, which stay open after the runner ends. A destination that fails, such as a reader that
+ * closed early (`infra apply <host> --yes | head`), stops the copy and the rest is read and dropped, so the runner
+ * finishes its run instead of the CLI ending mid-run on an unhandled EPIPE. Returns what was captured so far.
  */
 export function relayRunnerOutput(
   child: { stdout: Readable | null; stderr: Readable | null },
@@ -62,11 +64,21 @@ export function relayRunnerOutput(
     child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
       stdout += chunk;
     });
-  } else {
-    child.stdout?.pipe(out, { end: false });
+  } else if (child.stdout) {
+    copyThrough(child.stdout, out);
   }
-  child.stderr?.pipe(err, { end: false });
+  if (child.stderr) copyThrough(child.stderr, err);
   return () => stdout;
+}
+
+function copyThrough(source: Readable, target: Writable): void {
+  const dropRest = (): void => {
+    source.unpipe(target);
+    source.resume();
+  };
+  target.on('error', dropRest);
+  source.once('close', () => target.off('error', dropRest));
+  source.pipe(target, { end: false });
 }
 
 /**

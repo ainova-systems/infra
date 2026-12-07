@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { keyFingerprint } from './known-hosts.ts';
 import { RUNNER, relayRunnerOutput, runnerStdio } from './runner.ts';
@@ -371,4 +371,26 @@ test("the runner's piped stdout and stderr are copied through, and a captured st
   };
   assert.deepEqual(await run(false), { outText: 'out-line', errText: 'err-line', captured: '', outOpen: true, errOpen: true });
   assert.deepEqual(await run(true), { outText: '', errText: 'err-line', captured: 'out-line', outOpen: true, errOpen: true });
+});
+
+// A reader that closed early (`infra apply <host> --yes | head`) must not end the CLI mid-run: the runner still finishes.
+test("a destination that fails stops the copy, and the runner's remaining output is drained to the end", async () => {
+  const child = spawn(
+    process.execPath,
+    ['-e', "for (let i = 0; i < 2000; i++) { process.stdout.write('line ' + i + '\\n'); process.stderr.write('e' + i + '\\n'); }"],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const closedReader = () =>
+    new Writable({
+      write(_chunk, _encoding, done) {
+        done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      },
+    });
+  const out = closedReader();
+  const err = closedReader();
+  relayRunnerOutput(child, false, out, err);
+  const code = await new Promise((done) => child.on('close', done));
+  assert.equal(code, 0);
+  assert.equal(out.listenerCount('error'), 0);
+  assert.equal(err.listenerCount('error'), 0);
 });
