@@ -89,6 +89,13 @@ test('standing checks that match the pull request join the steps digest, without
   assert.equal(d.steps, sha256(`1. Run the probe. Expected: it passes.\n2. Run the gate. Expected: green.\n\n${lines.join('\n')}`));
 });
 
+test('a standing check written in two paragraphs is read to its Why line, and one without a Why line to the next entry', () => {
+  const file = ['- **`api/**`** - first paragraph', '', '  second paragraph', '  - *Why*: reason', '- **`web/**`** - no reason given', '', '## Other'].join('\n');
+  const [api, web] = qaEntries(file);
+  assert.deepEqual(api.lines, ['- **`api/**`** - first paragraph', '', '  second paragraph']);
+  assert.deepEqual(web.lines, ['- **`web/**`** - no reason given']);
+});
+
 test('globRegExp: ** crosses directories, * and ? do not', () => {
   assert.equal(globRegExp('**/auth/**').test('auth/x.ts'), true);
   assert.equal(globRegExp('**/auth/**').test('src/deep/auth/x/y.ts'), true);
