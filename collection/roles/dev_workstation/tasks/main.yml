@@ -108,10 +108,16 @@
   loop: "{{ dev_workstation_users.results }}"
   loop_control:
     loop_var: dev_workstation_user
-    label: "{{ dev_workstation_user.name }}"
+    label: "{{ dev_workstation_user.dev_workstation_account.name }}"
   when: dev_workstation_user.home is defined
 
 # --- Signed package sources -----------------------------------------------------------------------
+
+- name: Read the NodeSource package source
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/nodesource.list
+    get_checksum: false
+  register: dev_workstation_node_source
 
 - name: Install signed package sources
   ansible.builtin.include_tasks: apt_source.yml
@@ -129,6 +135,11 @@
 
 # --- Node.js, Corepack, pnpm ----------------------------------------------------------------------
 
+- name: Report the Node.js package a first install adds
+  ansible.builtin.debug:
+    msg: would install nodejs={{ dev_workstation_node_package_version }} from {{ dev_workstation_node_repo_url }} and hold it
+  when: dev_workstation__node_pending | bool
+
 - name: Install pinned Node.js
   ansible.builtin.apt:
     name: "nodejs={{ dev_workstation_node_package_version }}"
@@ -137,11 +148,13 @@
     allow_downgrade: true
     allow_change_held_packages: true
     update_cache: true
+  when: not dev_workstation__node_pending | bool
 
 - name: Hold pinned Node.js
   ansible.builtin.dpkg_selections:
     name: nodejs
     selection: hold
+  when: not dev_workstation__node_pending | bool
 
 - name: Install pinned Corepack into its own prefix
   ansible.builtin.command:
@@ -253,6 +266,12 @@
     label: "{{ item.name }} {{ item.version }}"
   when: dev_workstation__npm_installed[item.name] | default('') != item.version | string
 
+- name: Read the Intelligence CLI update timer unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/intelligence-cli-update.timer
+    get_checksum: false
+  register: dev_workstation_timer_unit
+
 - name: Write the Intelligence CLI update units
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -271,6 +290,8 @@
     enabled: "{{ dev_workstation_intelligence_update_enabled }}"
     state: "{{ 'started' if dev_workstation_intelligence_update_enabled else 'stopped' }}"
     daemon_reload: true
+  # A dry run of a first install has not written the unit systemd would enable.
+  when: not dev_workstation__timer_pending | bool
 
 # --- Git credential scopes (system part) ----------------------------------------------------------
 
@@ -345,9 +366,36 @@
 
 # --- Per account ----------------------------------------------------------------------------------
 
+- name: Read the coding accounts that exist
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ dev_workstation_account.name }}"]
+  loop: "{{ dev_workstation_accounts }}"
+  loop_control:
+    loop_var: dev_workstation_account
+    label: "{{ dev_workstation_account.name }}"
+  register: dev_workstation_account_ids
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the installed credential preflight
+  ansible.builtin.stat:
+    path: "{{ dev_workstation_libexec_dir }}/credential-preflight"
+    get_checksum: false
+  register: dev_workstation_preflight_stat
+
+- name: Report the coding accounts a first install configures
+  ansible.builtin.debug:
+    msg: >-
+      would configure {{ dev_workstation__accounts_pending | join(', ') }} as each account (Git identity, credential
+      scopes, workspace, SSH keys, pnpm and .NET tools) once the apply has created the account and installed the
+      credential preflight
+  when: dev_workstation__accounts_pending | length > 0
+
 - name: Configure each coding account as that account
   ansible.builtin.include_tasks: account.yml
   loop: "{{ dev_workstation_accounts }}"
   loop_control:
     loop_var: dev_workstation_account
     label: "{{ dev_workstation_account.name }}"
+  when: dev_workstation_account.name not in dev_workstation__accounts_pending

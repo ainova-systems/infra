@@ -206,16 +206,23 @@ account's .NET tools, the system Intelligence CLI and the gh wrapper resolve. `a
 account, only when it is a regular file, for at most ten seconds and 64 KiB: a FIFO there fails the check
 instead of stalling it, and a file larger than 64 KiB fails it too.
 
-A dry run (`--check`) of a host whose coding accounts do not exist yet skips the sudo-rights assert for those
-accounts, whichever message the host's sudo gives for an unknown account (`unknown user <name>` from sudo,
-`user '<name>' not found` from sudo-rs, the default on Ubuntu 26.04); the apply creates them and then asserts it.
-
 Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) that names the NodeSource
 repository with another keyring stops the apply before any apt call and fails the check, naming the file: apt
 refuses conflicting `Signed-By` values. The role never deletes it.
 
 Token presence is reported per scope as `stored` or `pending owner authentication` and never fails the
 check: it is credential state, not installed configuration.
+
+## Dry run
+
+A dry run of the apply (`--check`, `infra plan`) writes nothing, also on a host the role has never applied. What
+needs state only an apply creates is reported instead of attempted: the signing key it would download and the
+fingerprints it would require, the Node.js package from the source not yet added, each missing .NET SDK, the GitHub
+CLI release, and the coding accounts that do not exist yet or whose credential preflight is not installed yet. The
+update timer is left alone until the apply has written its unit. The sudo-rights assert is skipped for an account
+that does not exist, whichever message the host's sudo gives (`unknown user <name>` from sudo, `user '<name>' not
+found` from sudo-rs, the default on Ubuntu 26.04). A key that is already staged is verified as on an apply, and the
+apply verifies, installs and asserts everything.
 
 ## Not in this role
 
