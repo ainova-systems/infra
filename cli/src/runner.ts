@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { spawn, type StdioOptions } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { Bundle } from './generate.ts';
 import type { Lock } from './lock.ts';
@@ -32,6 +33,52 @@ export interface RunResult {
 /** The path form the runner needs: Linux paths under WSL on Windows, unchanged on Linux. */
 export function linuxPath(path: string): string {
   return isWindows ? toLinuxPath(path) : path;
+}
+
+/**
+ * The runner's stdin, stdout and stderr. Its stdout is a pipe when it is captured. On Windows, wsl.exe inherits this
+ * process's stdout or stderr only when that is a terminal; any other one, a pipe or a file, it gets as a pipe of its
+ * own that runRunner copies through. Handed a stream this process holds open on a Git Bash pipe (`infra trust <host>
+ * | tail`), wsl.exe makes Node exit with an access violation while the runner still runs, with no message: the run
+ * ends after the Linux half. A terminal stays inherited, so Ansible still sees one.
+ */
+export function runnerStdio(windows: boolean, capture: boolean, terminal: { stdout: boolean; stderr: boolean }): StdioOptions {
+  const inherit = (isTerminal: boolean): 'inherit' | 'pipe' => (!windows || isTerminal ? 'inherit' : 'pipe');
+  return ['inherit', capture ? 'pipe' : inherit(terminal.stdout), inherit(terminal.stderr)];
+}
+
+/**
+ * Wires the runner's piped streams (runnerStdio): a captured stdout is collected, any other piped stdout or stderr is
+ * copied to `out` or `err`, which stay open after the runner ends. A destination that fails, such as a reader that
+ * closed early (`infra apply <host> --yes | head`), stops the copy and the rest is read and dropped, so the runner
+ * finishes its run instead of the CLI ending mid-run on an unhandled EPIPE. Returns what was captured so far.
+ */
+export function relayRunnerOutput(
+  child: { stdout: Readable | null; stderr: Readable | null },
+  capture: boolean,
+  out: Writable,
+  err: Writable,
+): () => string {
+  let stdout = '';
+  if (capture) {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+  } else if (child.stdout) {
+    copyThrough(child.stdout, out);
+  }
+  if (child.stderr) copyThrough(child.stderr, err);
+  return () => stdout;
+}
+
+function copyThrough(source: Readable, target: Writable): void {
+  const dropRest = (): void => {
+    source.unpipe(target);
+    source.resume();
+  };
+  target.on('error', dropRest);
+  source.once('close', () => target.off('error', dropRest));
+  source.pipe(target, { end: false });
 }
 
 /**
@@ -81,13 +128,12 @@ export async function runRunner(request: RunRequest): Promise<RunResult> {
 
   try {
     return await new Promise<RunResult>((done, failed) => {
-      const child = spawn(command, argv, { env, stdio: ['inherit', request.capture ? 'pipe' : 'inherit', 'inherit'] });
-      let stdout = '';
-      child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
-        stdout += chunk;
-      });
+      const capture = request.capture ?? false;
+      const stdio = runnerStdio(isWindows, capture, { stdout: process.stdout.isTTY === true, stderr: process.stderr.isTTY === true });
+      const child = spawn(command, argv, { env, stdio });
+      const captured = relayRunnerOutput(child, capture, process.stdout, process.stderr);
       child.on('error', (error) => failed(new InfraError(`cannot start ${command}: ${error.message}${isWindows ? ' (is WSL installed?)' : ''}`)));
-      child.on('close', (code, signal) => done({ code: code ?? (signal ? 130 : 1), stdout }));
+      child.on('close', (code, signal) => done({ code: code ?? (signal ? 130 : 1), stdout: captured() }));
     });
   } finally {
     if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });

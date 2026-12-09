@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI on Windows: a run whose output goes to a Git Bash pipe (`infra trust <host> | tail`, `infra check <host> 2>&1 | tail`) no longer stops without a message once WSL starts. WSL gets its own pipes for an output that is not a terminal, and the CLI copies them through. Before, Node exited with an access violation while the Linux half ran on: `infra trust` recorded the key in WSL's `known_hosts` but not in the Windows one that `infra connect` reads.
 - `host_collector` README: the `main` row says that with container metrics off the collector account leaves `docker` even while the socket is absent, and the socket's group whenever the socket exists.
 
 ## [0.5.8] - 2026-12-03
