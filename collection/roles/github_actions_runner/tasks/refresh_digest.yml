@@ -1,0 +1,68 @@
+---
+# The digest a following instance runs (loop_var github_actions_runner_instance). Apply never moves the image:
+# it takes the last digest recorded on the host, so it never goes back behind a refresh, and pulls the tag only
+# when none is recorded (the first apply in this mode, or after the followed tag changed).
+
+- name: Create the refresh state directory
+  ansible.builtin.file:
+    path: "{{ github_actions_runner_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Owned by the account that runs the refresh: rootless, the runner account writes its history.
+- name: Create the refresh state of {{ github_actions_runner__name }}
+  ansible.builtin.file:
+    path: "{{ github_actions_runner__refresh_dir }}"
+    state: directory
+    owner: "{{ github_actions_runner__module_user }}"
+    group: "{{ github_actions_runner__def_gid }}"
+    mode: "0700"
+
+- name: Report the first pull of {{ github_actions_runner__image_tag }}
+  ansible.builtin.debug:
+    msg: >-
+      would pull {{ github_actions_runner__image_tag }} for {{ github_actions_runner__name }} and record its digest;
+      no digest of that tag is recorded yet
+  when:
+    - ansible_check_mode
+    - github_actions_runner__recorded == ''
+
+- name: Pull {{ github_actions_runner__image_tag ~ ' for ' ~ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: "{{ github_actions_runner__docker + ['pull', '--quiet', github_actions_runner__image_tag] }}"
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - github_actions_runner__recorded == ''
+
+- name: Read the digest of {{ github_actions_runner__image_tag }}
+  ansible.builtin.command:
+    argv: "{{ github_actions_runner__docker + ['image', 'inspect', '--', github_actions_runner__image_tag] }}"
+  register: github_actions_runner__refresh_pulled
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - github_actions_runner__recorded == ''
+
+- name: Assert the pulled tag carries a digest of its repository
+  ansible.builtin.assert:
+    that:
+      - github_actions_runner__pulled is match(github_actions_runner__image_pattern)
+    fail_msg: >-
+      {{ github_actions_runner__image_tag }} was pulled but names no digest of {{ github_actions_runner__image_repo }};
+      the image refresh needs a tag served by a registry.
+    quiet: true
+  when: github_actions_runner__refresh_pulled is not skipped
+
+# Every digest taken goes to the history and the journal, as the refresh script records its own.
+- name: Record the first digest of {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: >-
+      {{ github_actions_runner__as_account
+         + ['sh', '-c', github_actions_runner__record_first, 'sh', github_actions_runner__image_tag,
+            github_actions_runner__pulled, github_actions_runner__refresh_dir, github_actions_runner__name] }}
+    expand_argument_vars: false
+  changed_when: true
+  when: github_actions_runner__refresh_pulled is not skipped

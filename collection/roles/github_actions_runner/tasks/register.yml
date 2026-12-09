@@ -39,7 +39,7 @@
 - name: Register with the forge {{ github_actions_runner__name }}
   ansible.builtin.command:
     argv: >-
-      {{ github_actions_runner__docker + ['compose', '--project-directory', github_actions_runner__dir,
+      {{ github_actions_runner__compose_docker + ['compose', '--project-directory', github_actions_runner__dir,
           '--file', github_actions_runner__definition,
           'run', '--rm', '--no-deps', '-T', '--entrypoint', '/bin/sh', 'runner',
           '-c', github_actions_runner__stdin_exec, github_actions_runner_data_path ~ '/config.sh',

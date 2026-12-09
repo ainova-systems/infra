@@ -51,6 +51,26 @@
       formed and non-secret.
     quiet: true
 
+- name: Assert the image refresh settings
+  ansible.builtin.assert:
+    that:
+      - github_actions_runner_image_tag is string
+      - github_actions_runner_image_tag == '' or github_actions_runner_image_tag is match(github_actions_runner__tag_pattern)
+      - github_actions_runner_refresh_window is string
+      - >-
+        github_actions_runner_refresh_window == ''
+        or github_actions_runner_refresh_window is match(github_actions_runner__window_pattern)
+      - github_actions_runner_refresh_listen_timeout is integer and github_actions_runner_refresh_listen_timeout >= 30
+      - github_actions_runner_refresh_max_age_hours is integer and github_actions_runner_refresh_max_age_hours >= 24
+      - github_actions_runner_state_dir is match('^/[^ %]+$') and github_actions_runner_state_dir != '/'
+      - not (github_actions_runner__refresh_any | bool) or github_actions_runner_base_dir is not search('%')
+    fail_msg: >-
+      github_actions_runner_image_tag must be empty or <registry>/<repo>:<tag> without a digest,
+      github_actions_runner_refresh_window a systemd calendar expression, github_actions_runner_refresh_listen_timeout
+      at least 30 seconds, github_actions_runner_refresh_max_age_hours at least 24, and github_actions_runner_state_dir
+      an absolute path without spaces or %.
+    quiet: true
+
 - name: Assert instance definitions
   ansible.builtin.assert:
     that:
@@ -68,7 +88,16 @@
       - github_actions_runner__state in ['present', 'stopped', 'absent']
       - github_actions_runner__volume is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]+$')
       - github_actions_runner__adopt is boolean
-      - github_actions_runner__image is string and github_actions_runner__image is match(github_actions_runner__image_pattern)
+      - >-
+        github_actions_runner__refresh | bool
+        or (github_actions_runner__image is string and github_actions_runner__image is match(github_actions_runner__image_pattern))
+      - github_actions_runner__image_tag is string
+      - >-
+        not (github_actions_runner__refresh | bool)
+        or (github_actions_runner__image_tag is match(github_actions_runner__tag_pattern)
+            and 'image' not in github_actions_runner_instance
+            and github_actions_runner__refresh_window is string
+            and github_actions_runner__refresh_window is match(github_actions_runner__window_pattern))
       - github_actions_runner_instance.env | default({}) is mapping
       - >-
         github_actions_runner_instance.env | default({}) | list | select('match', github_actions_runner__env_key_pattern)
@@ -82,7 +111,9 @@
     fail_msg: >-
       Instance {{ github_actions_runner_instance.name | default('?') }}: needs name, labels, cpus and memory (MiB);
       state present|stopped|absent; purge only with state absent; an image pinned by digest (its own or
-      github_actions_runner_image); non-secret env; no keys but {{ github_actions_runner__instance_keys | join(', ') }}.
+      github_actions_runner_image), or to follow a tag an image_tag <registry>/<repo>:<tag> with a refresh_window
+      calendar expression and no image of its own; non-secret env; no keys but
+      {{ github_actions_runner__instance_keys | join(', ') }}.
     quiet: true
   loop: "{{ github_actions_runner_instances }}"
   loop_control:
@@ -95,6 +126,30 @@
       - github_actions_runner_instances | map(attribute='name') | unique | length == github_actions_runner_instances | length
       - github_actions_runner__volumes | unique | length == github_actions_runner__volumes | length
     fail_msg: Instance names and data volumes must be unique on the host.
+    quiet: true
+
+- name: Read the refresh windows as systemd parses them
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, --, "{{ github_actions_runner__refresh_window }}"]
+  register: github_actions_runner__windows
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop: "{{ github_actions_runner_instances }}"
+  loop_control:
+    loop_var: github_actions_runner_instance
+    label: "{{ github_actions_runner_instance.name }}"
+  when: github_actions_runner__refresh | bool
+
+- name: Assert every refresh window is a calendar expression
+  ansible.builtin.assert:
+    that:
+      - github_actions_runner__windows.results | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: >-
+      systemd does not accept the refresh window of
+      {{ github_actions_runner__windows.results | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0)
+         | map(attribute='github_actions_runner_instance.name') | join(', ') }}: give an OnCalendar expression such as
+      *-*-* 02..04:00/10:00.
     quiet: true
 
 - name: Assert runner limits fit the host

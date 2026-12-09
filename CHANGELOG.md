@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `github_actions_runner`: a runner can follow an image tag instead of a digest pin (`image_tag`, `refresh_window`). A daily timer inside the window moves an idle runner to the tag's new digest, goes back to the previous one when the new image does not start listening, and records every digest taken; `check` reports the digest and fails when no refresh succeeded within 48 hours. Hosts that do not opt in are unchanged.
+
 ### Fixed
 
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.

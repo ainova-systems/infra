@@ -68,6 +68,39 @@
           (root 0644, the single line br_netfilter) does not load it at boot. Apply the role.
         quiet: true
 
+- name: Read the image refresh script
+  ansible.builtin.stat:
+    path: "{{ github_actions_runner__refresh_command }}"
+    get_checksum: false
+  register: github_actions_runner__refresh_script_stat
+
+- name: Read the image refresh script content
+  ansible.builtin.command:
+    argv: [cat, --, "{{ github_actions_runner__refresh_command }}"]
+  register: github_actions_runner__refresh_script
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: github_actions_runner__refresh_any | bool
+
+- name: Assert the image refresh script is the role's, or absent when no runner follows a tag
+  ansible.builtin.assert:
+    that:
+      - >-
+        (github_actions_runner__refresh_any | bool)
+        == (github_actions_runner__refresh_script_stat.stat.exists | default(false))
+      - >-
+        not (github_actions_runner__refresh_any | bool)
+        or (github_actions_runner__refresh_script_stat.stat.isreg and not github_actions_runner__refresh_script_stat.stat.islnk
+            and github_actions_runner__refresh_script_stat.stat.uid == 0 and github_actions_runner__refresh_script_stat.stat.gid == 0
+            and github_actions_runner__refresh_script_stat.stat.mode == '0755'
+            and (github_actions_runner__refresh_script.stdout | trim)
+                == (lookup('ansible.builtin.file', 'github-actions-runner-refresh.sh') | trim))
+    fail_msg: >-
+      {{ github_actions_runner__refresh_command }} must be the role's root-owned 0755 script while a runner follows a
+      tag, and absent otherwise. Apply the role.
+    quiet: true
+
 - name: Check runner instances
   ansible.builtin.include_tasks: check_instance.yml
   loop: "{{ github_actions_runner_instances }}"
