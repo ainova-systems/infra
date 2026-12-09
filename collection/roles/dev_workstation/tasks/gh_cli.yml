@@ -1,0 +1,55 @@
+---
+# The pinned GitHub CLI release from GitHub, verified against the release's checksums file and held. Included from
+# main.yml after the distribution packages (gh needs git).
+
+- name: Read the installed GitHub CLI version
+  ansible.builtin.command:
+    argv: "{{ dev_workstation__gh_status_argv }}"
+    expand_argument_vars: false
+  register: dev_workstation_gh_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report the GitHub CLI release a dry run would install
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ dev_workstation__gh_deb_url }}, verify its sha256 against {{ dev_workstation__gh_checksums_url }}
+      and install gh {{ dev_workstation_gh_version }} in place of {{ dev_workstation__gh_installed or 'none' }}
+  when:
+    - ansible_check_mode
+    - dev_workstation__gh_installed != dev_workstation_gh_version
+
+# A package whose sha256 differs from the release's checksums file is never installed. dpkg installs over the hold.
+- name: Install the pinned GitHub CLI release
+  when:
+    - not ansible_check_mode
+    - dev_workstation__gh_installed != dev_workstation_gh_version
+  block:
+    - name: Download the pinned GitHub CLI release, verified against its checksums file
+      ansible.builtin.get_url:
+        url: "{{ dev_workstation__gh_deb_url }}"
+        dest: "{{ dev_workstation__gh_deb }}"
+        checksum: "sha256:{{ dev_workstation__gh_checksums_url }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the downloaded GitHub CLI release
+      ansible.builtin.apt:
+        deb: "{{ dev_workstation__gh_deb }}"
+        install_recommends: false
+        allow_downgrade: true
+
+  always:
+    - name: Remove the GitHub CLI release package
+      ansible.builtin.file:
+        path: "{{ dev_workstation__gh_deb }}"
+        state: absent
+
+- name: Hold the pinned GitHub CLI
+  ansible.builtin.dpkg_selections:
+    name: gh
+    selection: hold
+  # A dry run of a new host has no gh to hold yet.
+  when: not ansible_check_mode or dev_workstation__gh_installed | length > 0

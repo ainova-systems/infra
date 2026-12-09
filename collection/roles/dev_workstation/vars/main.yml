@@ -56,7 +56,6 @@ dev_workstation__npm_global_argv: [/usr/bin/npm, ls, --global, --depth=0, --json
 dev_workstation__apt_sources_dir: /etc/apt/sources.list.d
 dev_workstation__apt_repos:
   - {list: nodesource.list, url: "{{ dev_workstation_node_repo_url }}", key_file: /etc/apt/keyrings/nodesource.asc}
-  - {list: github-cli.list, url: "{{ dev_workstation_gh_repo_url }}", key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg}
 # Prints "<file><TAB><signed-by keyrings>" for every active source file in the directory (and the main
 # sources.list beside it) that names the repository URL. apt refuses two entries for one repository with
 # different Signed-By values, so another file naming the URL with another keyring stops the role.
@@ -172,6 +171,34 @@ dev_workstation__gh_routes_of: >-
   {{ out }}
 # The real GitHub CLI the wrapper runs.
 dev_workstation__gh_real: /usr/bin/gh
+
+# The GitHub CLI release package of the pin and the checksums file it is verified against.
+dev_workstation__gh_deb_url: "{{ dev_workstation_gh_download_url | replace('{version}', dev_workstation_gh_version) }}"
+dev_workstation__gh_checksums_url: "{{ dev_workstation_gh_checksums_url | replace('{version}', dev_workstation_gh_version) }}"
+dev_workstation__gh_deb: "{{ dev_workstation_state_dir }}/{{ dev_workstation__gh_deb_url | basename }}"
+# Prints "<version> <want> <ok> <status>" for gh, nothing when dpkg does not know it.
+dev_workstation__gh_status_argv: [dpkg-query, --show, '--showformat=${Version} ${Status}\n', gh]
+# The installed gh version from that probe (registered as dev_workstation_gh_status), empty unless gh is installed.
+dev_workstation__gh_installed: >-
+  {{ (dev_workstation_gh_status.stdout | default('') | trim).split(' ') | first
+     if (dev_workstation_gh_status.stdout | default('') | trim) is match('^\S+ \S+ ok installed$') else '' }}
+
+# The GitHub CLI apt source and version pin that releases up to 0.5.9 wrote. An apply removes such a file only while
+# it holds exactly what the role wrote, and the key once no package source names it any more.
+dev_workstation__gh_legacy_files:
+  - path: /etc/apt/sources.list.d/github-cli.list
+    pattern: '^deb \[arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring\.gpg\] https://\S+ stable main\s*$'
+  - path: /etc/apt/preferences.d/github-cli
+    pattern: '^Package: gh\nPin: version [0-9][0-9A-Za-z.+~-]*\nPin-Priority: 1001\s*$'
+dev_workstation__gh_legacy_key: /etc/apt/keyrings/githubcli-archive-keyring.gpg
+
+# Whether sudo's listing for the account of the loop var dev_workstation_user says that account does not exist:
+# "unknown user <name>" from sudo (older releases add a colon) or "user '<name>' not found" from sudo-rs, the
+# default sudo of Ubuntu 26.04.
+dev_workstation__sudo_account_missing: >-
+  {%- set name = dev_workstation_user.dev_workstation_account.name | regex_escape -%}
+  {{ ((dev_workstation_user.stdout | default('')) ~ ' ' ~ (dev_workstation_user.stderr | default('')))
+     is search("(unknown user:? " ~ name ~ "|user '" ~ name ~ "' not found)(\s|$)", ignorecase=True) }}
 
 # The authorized_keys file of the current account (loop_var dev_workstation_account), exactly the declared keys,
 # one per line. The newline is built in a statement: escapes in a bare expression stay literal.

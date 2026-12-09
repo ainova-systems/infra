@@ -28,6 +28,10 @@
       deletes another tool's source.
     quiet: true
 
+# Before the first apt run: a source of an earlier release must not reach the package list refresh.
+- name: Remove the GitHub CLI apt source of earlier releases
+  ansible.builtin.include_tasks: gh_legacy.yml
+
 - name: Install distribution packages
   ansible.builtin.apt:
     name: "{{ dev_workstation_packages + dev_workstation_extra_packages }}"
@@ -92,7 +96,7 @@
     loop_var: dev_workstation_user
     label: "{{ dev_workstation_user.dev_workstation_account.name }}"
   # A check-mode run against a new host has not created the account yet.
-  when: not ansible_check_mode or 'unknown user' not in ((dev_workstation_user.stdout ~ dev_workstation_user.stderr) | lower)
+  when: not ansible_check_mode or not dev_workstation__sudo_account_missing | bool
 
 - name: Restrict coding account homes
   ansible.builtin.file:
@@ -119,37 +123,25 @@
       source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.asc] {{ dev_workstation_node_repo_url }} nodistro main"
       pin_package: nodejs
       pin_version: "{{ dev_workstation_node_package_version }}"
-    - name: github-cli
-      key_url: "{{ dev_workstation_gh_key_url }}"
-      key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg
-      fingerprints: "{{ dev_workstation_gh_key_fingerprints }}"
-      source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] {{ dev_workstation_gh_repo_url }} stable main"
-      pin_package: gh
-      pin_version: "{{ dev_workstation_gh_version }}"
   loop_control:
     loop_var: dev_workstation_source
     label: "{{ dev_workstation_source.name }}"
 
 # --- Node.js, Corepack, pnpm ----------------------------------------------------------------------
 
-- name: Install pinned Node.js and GitHub CLI
+- name: Install pinned Node.js
   ansible.builtin.apt:
-    name:
-      - "nodejs={{ dev_workstation_node_package_version }}"
-      - "gh={{ dev_workstation_gh_version }}"
+    name: "nodejs={{ dev_workstation_node_package_version }}"
     state: present
     install_recommends: false
     allow_downgrade: true
     allow_change_held_packages: true
     update_cache: true
 
-- name: Hold pinned Node.js and GitHub CLI
+- name: Hold pinned Node.js
   ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
+    name: nodejs
     selection: hold
-  loop:
-    - nodejs
-    - gh
 
 - name: Install pinned Corepack into its own prefix
   ansible.builtin.command:
@@ -295,6 +287,11 @@
     - {src: credential-preflight.sh.j2, dest: "{{ dev_workstation_libexec_dir }}/credential-preflight"}
   loop_control:
     label: "{{ item.dest }}"
+
+# --- GitHub CLI -----------------------------------------------------------------------------------
+
+- name: Install the pinned GitHub CLI
+  ansible.builtin.include_tasks: gh_cli.yml
 
 # --- GitHub CLI wrapper ---------------------------------------------------------------------------
 
