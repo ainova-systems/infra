@@ -33,8 +33,20 @@
       - dev_workstation_intelligence_update_on_calendar is match('^[0-9A-Za-z*,:./ -]+$')
       - dev_workstation_intelligence_update_randomized_delay | string is match('^[0-9a-z ]+$')
       - dev_workstation_node_key_fingerprints | reject('match', '^[0-9A-F]{40}$') | list | length == 0
-      - dev_workstation_gh_key_fingerprints | reject('match', '^[0-9A-F]{40}$') | list | length == 0
     fail_msg: A pinned version, digest or fingerprint is missing or not exact; .NET tools are {name, version} entries.
+    quiet: true
+
+# The pin selects the release: a URL without {version} would install another gh than the pin.
+- name: Assert the GitHub CLI release URLs
+  ansible.builtin.assert:
+    that:
+      - dev_workstation_gh_download_url is match('^https://[^\s]+\.deb$')
+      - dev_workstation_gh_checksums_url is match('^https://[^\s]+$')
+      - "'{version}' in dev_workstation_gh_download_url"
+      - "'{version}' in dev_workstation_gh_checksums_url"
+    fail_msg: >-
+      dev_workstation_gh_download_url and dev_workstation_gh_checksums_url are https URLs that name the release by
+      {version}; the download URL ends in .deb.
     quiet: true
 
 - name: Assert the Intelligence CLI update mode

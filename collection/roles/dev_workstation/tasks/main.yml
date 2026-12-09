@@ -28,6 +28,10 @@
       deletes another tool's source.
     quiet: true
 
+# Before the first apt run: a source of an earlier release must not reach the package list refresh.
+- name: Remove the GitHub CLI apt source of earlier releases
+  ansible.builtin.include_tasks: gh_legacy.yml
+
 - name: Install distribution packages
   ansible.builtin.apt:
     name: "{{ dev_workstation_packages + dev_workstation_extra_packages }}"
@@ -92,7 +96,7 @@
     loop_var: dev_workstation_user
     label: "{{ dev_workstation_user.dev_workstation_account.name }}"
   # A check-mode run against a new host has not created the account yet.
-  when: not ansible_check_mode or 'unknown user' not in ((dev_workstation_user.stdout ~ dev_workstation_user.stderr) | lower)
+  when: not ansible_check_mode or not dev_workstation__sudo_account_missing | bool
 
 - name: Restrict coding account homes
   ansible.builtin.file:
@@ -104,10 +108,16 @@
   loop: "{{ dev_workstation_users.results }}"
   loop_control:
     loop_var: dev_workstation_user
-    label: "{{ dev_workstation_user.name }}"
+    label: "{{ dev_workstation_user.dev_workstation_account.name }}"
   when: dev_workstation_user.home is defined
 
 # --- Signed package sources -----------------------------------------------------------------------
+
+- name: Read the NodeSource package source
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/nodesource.list
+    get_checksum: false
+  register: dev_workstation_node_source
 
 - name: Install signed package sources
   ansible.builtin.include_tasks: apt_source.yml
@@ -119,37 +129,32 @@
       source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.asc] {{ dev_workstation_node_repo_url }} nodistro main"
       pin_package: nodejs
       pin_version: "{{ dev_workstation_node_package_version }}"
-    - name: github-cli
-      key_url: "{{ dev_workstation_gh_key_url }}"
-      key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg
-      fingerprints: "{{ dev_workstation_gh_key_fingerprints }}"
-      source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] {{ dev_workstation_gh_repo_url }} stable main"
-      pin_package: gh
-      pin_version: "{{ dev_workstation_gh_version }}"
   loop_control:
     loop_var: dev_workstation_source
     label: "{{ dev_workstation_source.name }}"
 
 # --- Node.js, Corepack, pnpm ----------------------------------------------------------------------
 
-- name: Install pinned Node.js and GitHub CLI
+- name: Report the Node.js package a first install adds
+  ansible.builtin.debug:
+    msg: would install nodejs={{ dev_workstation_node_package_version }} from {{ dev_workstation_node_repo_url }} and hold it
+  when: dev_workstation__node_pending | bool
+
+- name: Install pinned Node.js
   ansible.builtin.apt:
-    name:
-      - "nodejs={{ dev_workstation_node_package_version }}"
-      - "gh={{ dev_workstation_gh_version }}"
+    name: "nodejs={{ dev_workstation_node_package_version }}"
     state: present
     install_recommends: false
     allow_downgrade: true
     allow_change_held_packages: true
     update_cache: true
+  when: not dev_workstation__node_pending | bool
 
-- name: Hold pinned Node.js and GitHub CLI
+- name: Hold pinned Node.js
   ansible.builtin.dpkg_selections:
-    name: "{{ item }}"
+    name: nodejs
     selection: hold
-  loop:
-    - nodejs
-    - gh
+  when: not dev_workstation__node_pending | bool
 
 - name: Install pinned Corepack into its own prefix
   ansible.builtin.command:
@@ -261,6 +266,12 @@
     label: "{{ item.name }} {{ item.version }}"
   when: dev_workstation__npm_installed[item.name] | default('') != item.version | string
 
+- name: Read the Intelligence CLI update timer unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/intelligence-cli-update.timer
+    get_checksum: false
+  register: dev_workstation_timer_unit
+
 - name: Write the Intelligence CLI update units
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -279,6 +290,8 @@
     enabled: "{{ dev_workstation_intelligence_update_enabled }}"
     state: "{{ 'started' if dev_workstation_intelligence_update_enabled else 'stopped' }}"
     daemon_reload: true
+  # A dry run of a first install has not written the unit systemd would enable.
+  when: not dev_workstation__timer_pending | bool
 
 # --- Git credential scopes (system part) ----------------------------------------------------------
 
@@ -295,6 +308,11 @@
     - {src: credential-preflight.sh.j2, dest: "{{ dev_workstation_libexec_dir }}/credential-preflight"}
   loop_control:
     label: "{{ item.dest }}"
+
+# --- GitHub CLI -----------------------------------------------------------------------------------
+
+- name: Install the pinned GitHub CLI
+  ansible.builtin.include_tasks: gh_cli.yml
 
 # --- GitHub CLI wrapper ---------------------------------------------------------------------------
 
@@ -348,9 +366,36 @@
 
 # --- Per account ----------------------------------------------------------------------------------
 
+- name: Read the coding accounts that exist
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ dev_workstation_account.name }}"]
+  loop: "{{ dev_workstation_accounts }}"
+  loop_control:
+    loop_var: dev_workstation_account
+    label: "{{ dev_workstation_account.name }}"
+  register: dev_workstation_account_ids
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the installed credential preflight
+  ansible.builtin.stat:
+    path: "{{ dev_workstation_libexec_dir }}/credential-preflight"
+    get_checksum: false
+  register: dev_workstation_preflight_stat
+
+- name: Report the coding accounts a first install configures
+  ansible.builtin.debug:
+    msg: >-
+      would configure {{ dev_workstation__accounts_pending | join(', ') }} as each account (Git identity, credential
+      scopes, workspace, SSH keys, pnpm and .NET tools) once the apply has created the account and installed the
+      credential preflight
+  when: dev_workstation__accounts_pending | length > 0
+
 - name: Configure each coding account as that account
   ansible.builtin.include_tasks: account.yml
   loop: "{{ dev_workstation_accounts }}"
   loop_control:
     loop_var: dev_workstation_account
     label: "{{ dev_workstation_account.name }}"
+  when: dev_workstation_account.name not in dev_workstation__accounts_pending

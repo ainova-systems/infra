@@ -191,3 +191,77 @@
         that:
           - operator_runtime__cli.rc != 0
         fail_msg: the control node's account has the Operator CLI; the probe needs an account without it
+
+- name: Plan dev_workstation's first install without its staged state
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    dev_workstation_state_dir: /nonexistent/dev-workstation-state
+    dev_workstation_dotnet_root: /nonexistent/dotnet
+  tasks:
+    # A first install: nothing staged, so the dry run reports the key and fetches, verifies and trusts nothing.
+    - name: Probe the signing key tasks without a staged key
+      block:
+        - name: Run dev_workstation's signing key tasks in check mode without a staged key
+          ansible.builtin.include_role:
+            name: ainova.infra.dev_workstation
+            tasks_from: apt_source
+            public: true
+          vars:
+            dev_workstation_source:
+              name: probe
+              key_url: https://keys.example.invalid/probe.asc
+              key_file: /nonexistent/keyrings/probe.asc
+              fingerprints: [6F71F525282841EEDAF851B42F59B5F99B1BE0B4]
+              source: deb [signed-by=/nonexistent/keyrings/probe.asc] https://packages.example.invalid/repo stable main
+              pin_package: probe
+              pin_version: 1.0.0
+      rescue:
+        # The control node may refuse the source and pin files a non-root dry run would write; the key tasks ran first.
+        - name: Assert only the source and pin files stopped the probe
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name is search('^Install the source and its version pin')
+            fail_msg: "the dry run stopped at {{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
+
+    - name: Assert the key was reported, neither downloaded, read nor trusted
+      ansible.builtin.assert:
+        that:
+          - dev_workstation_key_staged.stat.exists == false
+          - dev_workstation_key_listing is skipped
+          - not '/nonexistent/keyrings/probe.asc' is exists
+
+    - name: Run dev_workstation's .NET SDK tasks in check mode for an SDK that is not installed
+      ansible.builtin.include_role:
+        name: ainova.infra.dev_workstation
+        tasks_from: dotnet_sdk
+        public: true
+      vars:
+        dev_workstation_sdk: {version: 10.0.403, sha512: "{{ '0' * 128 }}"}
+
+    - name: Assert the SDK was planned, not downloaded
+      ansible.builtin.assert:
+        that:
+          - not dev_workstation_sdk_dir.stat.exists
+          - not '/nonexistent/dev-workstation-state' is exists
+
+    - name: Assert which coding accounts a dry run leaves to the apply
+      vars:
+        dev_workstation_accounts: [{name: present}, {name: absent}]
+        dev_workstation_account_ids:
+          results:
+            - {rc: 0, dev_workstation_account: {name: present}}
+            - {rc: 2, dev_workstation_account: {name: absent}}
+        dev_workstation_preflight_stat: {stat: {exists: "{{ item.preflight }}"}}
+      ansible.builtin.assert:
+        that:
+          - dev_workstation__accounts_pending == item.pending
+        fail_msg: "with the preflight installed={{ item.preflight }} got {{ dev_workstation__accounts_pending }}"
+      loop:
+        # Installed preflight: only the account that does not exist yet waits for the apply.
+        - {preflight: true, pending: [absent]}
+        # No preflight, a first install: every account waits, an existing one too.
+        - {preflight: false, pending: [present, absent]}
+      loop_control:
+        label: "preflight {{ item.preflight }}"

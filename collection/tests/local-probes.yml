@@ -271,6 +271,29 @@
           - local_probes_dev_dpkg.stdout_lines[0] is match('^dpkg \S+ ok installed$')
         fail_msg: "got {{ local_probes_host_base_dpkg.stdout_lines }} / {{ local_probes_dev_dpkg.stdout_lines }}"
 
+    # The GitHub CLI version probe of apply and check, pointed at packages the control node has and has not.
+    - name: Run the dev_workstation GitHub CLI version probe
+      ansible.builtin.command:
+        argv: "{{ dev_workstation__gh_status_argv[:-1] + [item] }}"
+        expand_argument_vars: false
+      loop: [dpkg, local-probes-no-such-package]
+      register: local_probes_gh_status
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the GitHub CLI version probe reads an installed version and nothing for an unknown package
+      vars:
+        dev_workstation_gh_status: "{{ item.0 }}"
+      ansible.builtin.assert:
+        that:
+          - (dev_workstation__gh_installed | length > 0) == item.1
+          - dev_workstation__gh_installed == ((item.0.stdout.split(' ') | first) if item.1 else '')
+          - not item.1 or dev_workstation__gh_installed is match('^[0-9]')
+        fail_msg: "'{{ item.0.stdout }}' read as '{{ dev_workstation__gh_installed }}'"
+      loop: "{{ local_probes_gh_status.results | zip([true, false]) | list }}"
+      loop_control:
+        label: "{{ item.0.item }}"
+
     - name: Assert the host_base hosts line and the default forwarding
       vars:
         host_base_hostname: dev-01.example.invalid
@@ -456,6 +479,74 @@
           - dev_workstation__authorized_keys_content is search('\n$')
           - dev_workstation_account.authorized_keys | reject('match', dev_workstation__public_key_pattern) | list | length == 0
           - "'-----BEGIN OPENSSH PRIVATE KEY-----' is not match(dev_workstation__public_key_pattern)"
+
+    - name: Assert a dry run tells an account sudo does not know from a listing of an existing one
+      vars:
+        dev_workstation_user: "{{ item.listing | combine({'dev_workstation_account': {'name': 'alpha'}}) }}"
+      ansible.builtin.assert:
+        that:
+          - (dev_workstation__sudo_account_missing | bool) == item.missing
+        fail_msg: "{{ item.listing }} read as missing={{ dev_workstation__sudo_account_missing }}"
+      loop:
+        - {missing: true, listing: {stdout: '', stderr: "sudo: user 'alpha' not found"}}
+        - {missing: true, listing: {stdout: '', stderr: "sudo-rs: user 'alpha' not found"}}
+        - {missing: true, listing: {stdout: '', stderr: 'sudo: unknown user alpha'}}
+        - {missing: true, listing: {stdout: '', stderr: 'sudo: unknown user: alpha'}}
+        - {missing: true, listing: {stdout: '', stderr: 'SUDO: UNKNOWN USER ALPHA'}}
+        - {missing: false, listing: {stdout: 'User alpha is not allowed to run sudo on dev-01.', stderr: ''}}
+        - {missing: false, listing: {stdout: "Matching Defaults entries for alpha:\n    env_reset\nUser alpha may run the following commands:", stderr: ''}}
+        - {missing: false, listing: {stdout: '', stderr: "sudo: user 'alphabet' not found"}}
+        - {missing: false, listing: {stdout: '', stderr: 'sudo: unknown user alphabet'}}
+        - {missing: false, listing: {stdout: '', stderr: 'sudo: a password is required'}}
+      loop_control:
+        label: "{{ item.listing.stdout ~ item.listing.stderr }}"
+
+    - name: Assert the GitHub CLI release package and checksums file of the pin
+      vars:
+        dev_workstation_gh_version: 2.90.1
+        local_probes_release: https://github.com/cli/cli/releases/download/v2.90.1
+      ansible.builtin.assert:
+        that:
+          - dev_workstation__gh_deb_url == local_probes_release ~ '/gh_2.90.1_linux_amd64.deb'
+          - dev_workstation__gh_checksums_url == local_probes_release ~ '/gh_2.90.1_checksums.txt'
+          - dev_workstation__gh_deb == dev_workstation_state_dir ~ '/gh_2.90.1_linux_amd64.deb'
+        fail_msg: "got {{ dev_workstation__gh_deb_url }} / {{ dev_workstation__gh_checksums_url }} / {{ dev_workstation__gh_deb }}"
+
+    - name: Assert the installed GitHub CLI version is read from the package probe
+      vars:
+        dev_workstation_gh_status: {stdout: "{{ item.stdout }}"}
+      ansible.builtin.assert:
+        that:
+          - dev_workstation__gh_installed == item.installed
+        fail_msg: "'{{ item.stdout }}' read as '{{ dev_workstation__gh_installed }}'"
+      loop:
+        - {stdout: 2.106.0 hold ok installed, installed: 2.106.0}
+        - {stdout: 2.100.0 install ok installed, installed: 2.100.0}
+        - {stdout: 2.106.0 install ok unpacked, installed: ''}
+        - {stdout: '', installed: ''}
+      loop_control:
+        label: "{{ item.stdout }}"
+
+    - name: Assert only what earlier releases wrote counts as their GitHub CLI source and pin
+      vars:
+        local_probes_source: "{{ dev_workstation__gh_legacy_files | selectattr('path', 'search', 'sources') | first }}"
+        local_probes_pin: "{{ dev_workstation__gh_legacy_files | selectattr('path', 'search', 'preferences') | first }}"
+        # YAML decodes the escape: a real newline, as the pin file holds.
+        local_probes_newline: "\n"
+      ansible.builtin.assert:
+        that:
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main'
+            is match(local_probes_source.pattern)
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/other.gpg] https://cli.github.com/packages stable main'
+            is not match(local_probes_source.pattern)
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main extra'
+            is not match(local_probes_source.pattern)
+          - "(['Package: gh', 'Pin: version 2.106.0', 'Pin-Priority: 1001'] | join(local_probes_newline)) is match(local_probes_pin.pattern)"
+          - "(['Package: gh', 'Pin: origin cli.github.com', 'Pin-Priority: 1001'] | join(local_probes_newline)) is not match(local_probes_pin.pattern)"
+          - "(['Package: *', 'Pin: version 2.106.0', 'Pin-Priority: 1001'] | join(local_probes_newline)) is not match(local_probes_pin.pattern)"
 
     - name: Check the rendered scripts
       block:

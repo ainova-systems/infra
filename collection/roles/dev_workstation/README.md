@@ -45,7 +45,7 @@ No collection beyond `ansible.builtin`.
 | Node.js | NodeSource signed repository, key fingerprint verified, exact package, apt hold | `dev_workstation_node_package_version` |
 | Corepack | Own versioned prefix under `dev_workstation_tools_dir`; `corepack`, `pnpm`, `pnpx` links in `/usr/local/bin` | `dev_workstation_corepack_version` |
 | pnpm | Shim runs the repository's `packageManager`; fallback pre-fetched per account | `dev_workstation_pnpm_fallback_version` |
-| GitHub CLI | Signed repository, key fingerprints verified, exact package, apt hold; no login | `dev_workstation_gh_version` |
+| GitHub CLI | The release's `.deb` from GitHub, SHA-256 verified against the release's checksums file, exact version, apt hold; no login ([GitHub CLI](#github-cli)) | `dev_workstation_gh_version` |
 | gh wrapper | `/usr/local/bin/gh` (root, 0755) hands gh the token of the account's gh scope ([GitHub CLI](#github-cli)) | `dev_workstation_gh_wrapper` |
 | Intelligence CLI | System-wide npm package; never downgraded by apply | `dev_workstation_intelligence_version` |
 | Update timer | `intelligence-cli-update.timer`; updates the CLI only, never touches a checkout; `pinned` or `channel` mode | `dev_workstation_intelligence_update_*` |
@@ -53,6 +53,18 @@ No collection beyond `ansible.builtin`.
 | Credential scopes | Helper, preflight and per-account scope file (below) | - |
 
 ## GitHub CLI
+
+gh is installed from its GitHub release: the apply downloads `gh_<version>_linux_amd64.deb` of
+`dev_workstation_gh_version`, installs it only when its SHA-256 matches the line for that file in the release's
+`gh_<version>_checksums.txt`, and holds the package. GitHub keeps every release, so a pin installs on a new host for
+as long as it is set, and a host moves only when the pin moves. The GitHub CLI apt repository is not used: it serves
+only its newest release, so a pinned version stopped installing once the next one was published. The download and the
+checksums file both come from the release over HTTPS; the role verifies the file, not a signature. A dry run reports
+the release it would install and downloads nothing.
+
+Hosts set up by releases up to 0.5.9 carry the role's `github-cli` apt source and version pin; the apply removes
+both while they still hold what the role wrote, and the GitHub CLI key once no package source names it. A file another
+tool wrote at those paths is left alone.
 
 With `dev_workstation_gh_wrapper` (default `true`) a root-owned wrapper ahead of `/usr/bin/gh` reads the token
 the account stored for its gh scope (`agent-auth <scope>`) from the same `~/.config/git-credentials/<scope>.env`
@@ -161,8 +173,8 @@ account, then re-apply. The role never deletes account files.
 | `dev_workstation_node_key_url`, `_key_fingerprints` | NodeSource key | Accepted primary-key fingerprints |
 | `dev_workstation_corepack_version` | `0.36.0` | Exact Corepack |
 | `dev_workstation_pnpm_fallback_version` | `9.15.9` | pnpm for repositories without `packageManager` |
-| `dev_workstation_gh_version` | `2.106.0` | Exact GitHub CLI; its repository serves only the newest release |
-| `dev_workstation_gh_key_url`, `_key_fingerprints` | GitHub CLI key | Accepted primary-key fingerprints |
+| `dev_workstation_gh_version` | `2.106.0` | Exact GitHub CLI release |
+| `dev_workstation_gh_download_url`, `_gh_checksums_url` | the release's `.deb` and checksums file on GitHub | https URLs; `{version}` is substituted and required |
 | `dev_workstation_gh_wrapper`, `_gh_wrapper_path` | `true`, `/usr/local/bin/gh` | [GitHub CLI](#github-cli) wrapper |
 | `dev_workstation_intelligence_package` | `@ainova-systems/intelligence` | npm package |
 | `dev_workstation_intelligence_version` | `0.24.0` | Minimum installed version |
@@ -185,7 +197,8 @@ the minimum and never downgrades. A project choosing it records that decision in
 `tasks/check.yml` is read-only and fails on the first failed control: no other package source names a
 repository of the role with another keyring; managed files (including the gh wrapper) match the role and are
 root-owned; signing keys match the pinned fingerprints; extra packages are installed; npm tools are at their
-pins; Node.js and GitHub CLI are the pinned held packages; Corepack, the SDK set and the Intelligence CLI meet
+pins; Node.js and GitHub CLI are the pinned held packages (the check reports the installed gh version and whether
+it is held, and fails when it is not the pin or not held); Corepack, the SDK set and the Intelligence CLI meet
 the pins; every shared .NET framework has its base runtime; the update timer is in the declared state; and per
 account: home mode, workspace (owned, mode, inside the home, no link), exactly the declared authorized keys,
 preflight clean, scope file current, Git identity and helper routing per scope, `dotnet`, offline `pnpm`, the
@@ -193,12 +206,23 @@ account's .NET tools, the system Intelligence CLI and the gh wrapper resolve. `a
 account, only when it is a regular file, for at most ten seconds and 64 KiB: a FIFO there fails the check
 instead of stalling it, and a file larger than 64 KiB fails it too.
 
-Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) that names the NodeSource or GitHub CLI
+Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) that names the NodeSource
 repository with another keyring stops the apply before any apt call and fails the check, naming the file: apt
 refuses conflicting `Signed-By` values. The role never deletes it.
 
 Token presence is reported per scope as `stored` or `pending owner authentication` and never fails the
 check: it is credential state, not installed configuration.
+
+## Dry run
+
+A dry run of the apply (`--check`, `infra plan`) writes nothing, also on a host the role has never applied. What
+needs state only an apply creates is reported instead of attempted: the signing key it would download and the
+fingerprints it would require, the Node.js package from the source not yet added, each missing .NET SDK, the GitHub
+CLI release, and the coding accounts that do not exist yet or whose credential preflight is not installed yet. The
+update timer is left alone until the apply has written its unit. The sudo-rights assert is skipped for an account
+that does not exist, whichever message the host's sudo gives (`unknown user <name>` from sudo, `user '<name>' not
+found` from sudo-rs, the default on Ubuntu 26.04). A key that is already staged is verified as on an apply, and the
+apply verifies, installs and asserts everything.
 
 ## Not in this role
 
