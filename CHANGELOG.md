@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI: `infra apply` creates the runner registration and removal tokens for the repository or organization the host's `github_actions_runner_scope_url` names, instead of always for the project's origin repository.
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.
 - Contributing: the guarded merge script reads a standing check to its *Why* line, also across a blank line, so its steps digest agrees with the one core's `git-verify-pr` reports and a fresh `ai:verified` no longer reads as stale.
 
