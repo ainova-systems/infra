@@ -82,6 +82,119 @@
           client.close()
       except OSError:
           pass
+    # Stand-in for the Docker client the refresh script calls: answers from files under $LOCAL_PROBES_FAKE.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      echo "$*" >> "$f/calls"
+      case "$1" in
+        container)
+          case "$4" in
+            *Running*) cat "$f/running" ;;
+            *Config.Image*) cat "$f/image" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        pull) [ ! -e "$f/pull-fails" ] ;;
+        image)
+          case "$2" in
+            inspect) cat "$f/repo-digests" ;;
+            tag) echo "$3 $4" >> "$f/tagged" ;;
+            rm) echo "$3" >> "$f/removed" ;;
+          esac ;;
+        top)
+          # Docker refuses a ps format without the PID column.
+          case "$4" in pid,*) ;; *) echo "Couldn't find PID field in ps output" >&2; exit 1 ;; esac
+          echo "PID ARGS"
+          if [ -e "$f/busy" ]; then echo "4242 /home/runner/bin/Runner.Worker spawnclient"; fi
+          echo "4241 /bin/bash ./run.sh" ;;
+        logs)
+          if ! grep -qxF "$(cat "$f/image")" "$f/broken" 2>/dev/null; then echo "Listening for Jobs"; fi ;;
+        compose) echo "$GITHUB_ACTIONS_RUNNER_IMAGE" > "$f/image" ;;
+        *) exit 2 ;;
+      esac
+    # One line per case: exit code, the image the container ends on, the last history entry, whether the run counted
+    # as a success, the local name that kept the previous image, the images removed and the rejected digests.
+    # Arguments: <label> <tag> <running> <container image> <tag's digests> <recorded image or ->
+    # <idle|busy|pull-fails|broken=<image that never listens>|rejected=<digest that failed before>>.
+    local_probes_refresh_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      state="$work/state"
+      run() {
+        rm -rf "$LOCAL_PROBES_FAKE" "$state"
+        mkdir -p "$LOCAL_PROBES_FAKE" "$state"
+        echo "$3" > "$LOCAL_PROBES_FAKE/running"
+        echo "$4" > "$LOCAL_PROBES_FAKE/image"
+        echo "$5" > "$LOCAL_PROBES_FAKE/repo-digests"
+        if [ "$6" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $2 $6 first-apply" > "$state/history"; fi
+        case "$7" in
+          busy) touch "$LOCAL_PROBES_FAKE/busy" ;;
+          pull-fails) touch "$LOCAL_PROBES_FAKE/pull-fails" ;;
+          broken=*) echo "${7#broken=}" > "$LOCAL_PROBES_FAKE/broken" ;;
+          rejected=*) echo "${7#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        bash "$script" runner-01 "$work/definition" "$2" "$state" 0 > "$work/out" 2>&1 || rc=$?
+        echo "case $1 rc=$rc image=$(cat "$LOCAL_PROBES_FAKE/image")" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "checked=$(if [ -s "$state/checked" ]; then echo yes; else echo no; fi)" \
+          "kept=$(cat "$LOCAL_PROBES_FAKE/tagged" 2>/dev/null | paste -sd , -)" \
+          "removed=$(cat "$LOCAL_PROBES_FAKE/removed" 2>/dev/null | paste -sd , -)" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=ghcr.io/example-org/runner
+      t=$r:nightly
+      run current "$t" true "$r@sha256:aaa" "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed "$t" true "$r@sha256:aaa" "registry.example/runner@sha256:zzz $r@sha256:bbb" "$r@sha256:aaa" idle
+      run busy "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" busy
+      run rolled-back "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run default-registry docker.io/library/runner:nightly true docker.io/library/runner@sha256:aaa \
+        runner@sha256:ccc docker.io/library/runner@sha256:aaa idle
+      run unrecorded "$t" true "$r@sha256:aaa" "$r@sha256:bbb" - idle
+      run stopped "$t" false "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run pull-fails "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run moved-past-rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:ccc"
+    local_probes_refresh_r: ghcr.io/example-org/runner
+    local_probes_refresh_keep: sha256:0123 ghcr.io/example-org/runner:refresh-previous-runner-01
+    local_probes_refresh_expected:
+      - >-
+        case current rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=yes kept= removed= rejected=
+      - >-
+        case refreshed rc=0 image={{ local_probes_refresh_r }}@sha256:bbb last={{ local_probes_refresh_r }}@sha256:bbb,refreshed
+        checked=yes kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:aaa rejected=
+      - >-
+        case busy rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case rolled-back rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,rolled-back
+        checked=no kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01
+        rejected={{ local_probes_refresh_r }}@sha256:bbb
+      - >-
+        case default-registry rc=0 image=docker.io/library/runner@sha256:ccc last=docker.io/library/runner@sha256:ccc,refreshed
+        checked=yes kept=sha256:0123 docker.io/library/runner:refresh-previous-runner-01
+        removed=docker.io/library/runner:refresh-previous-runner-01,docker.io/library/runner@sha256:aaa rejected=
+      - case unrecorded rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last= checked=no kept= removed= rejected=
+      - >-
+        case stopped rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case pull-fails rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case rejected rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected={{ local_probes_refresh_r }}@sha256:bbb
+      - >-
+        case moved-past-rejected rc=0 image={{ local_probes_refresh_r }}@sha256:bbb last={{ local_probes_refresh_r }}@sha256:bbb,refreshed
+        checked=yes kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:aaa,{{ local_probes_refresh_r }}@sha256:ccc
+        rejected=
   tasks:
     # Role defaults and vars arrive as vars_files, which outrank play vars: fixtures are facts.
     - name: Set the runner fixtures
@@ -149,6 +262,237 @@
             local_probes_full is search('(?m)^      infra.identity: "fixture"$')
           - >-
             local_probes_full is search('(?m)^      - "988"$')
+          - local_probes_full is not search('GITHUB_ACTIONS_RUNNER_IMAGE|infra.image-tag')
+          - >-
+            local_probes_full is search('(?m)^    image: "ghcr.io/example-org/runner:1.0.0@sha256:' ~ 'a' * 64 ~ '"$')
+
+    - name: Assert a following definition reads its image from the environment and keeps its identity
+      vars:
+        github_actions_runner__identity_render: true
+        github_actions_runner__socket_gid: 988
+        github_actions_runner__identity: fixture
+        local_probes_template: "{{ playbook_dir }}/../roles/github_actions_runner/templates/compose.yml.j2"
+        local_probes_base: {name: example-build-01, labels: [build], cpus: 4, memory: 8192}
+        local_probes_following: >-
+          {{ local_probes_base | combine({'image_tag': 'ghcr.io/example-org/runner:nightly',
+                                          'refresh_window': '*-*-* 02..04:00/10:00'}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_following}) }}
+        local_probes_masked_limits: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_following | combine({'cpus': 2})}) }}
+        local_probes_masked_other_tag: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance':
+                      local_probes_following | combine({'image_tag': 'ghcr.io/example-org/runner:stable'})}) }}
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_base}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_following == local_probes_masked_limits
+          - local_probes_masked_following != local_probes_masked_other_tag
+          - local_probes_masked_following != local_probes_masked_pinned
+          - local_probes_masked_following is not search('sha256')
+          - >-
+            local_probes_masked_following is search('(?m)^    image: "[$][{]GITHUB_ACTIONS_RUNNER_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "ghcr.io/example-org/runner:nightly"$')
+
+    # Fixtures as task variables: no task of this play registers these results, which would outrank them.
+    - name: Assert the recorded digest is the last history line of the followed tag
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history:
+          rc: 0
+          stdout_lines:
+            - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            - "1700086400 2023-11-15T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'b' * 64 }} refreshed"
+            - "1700090000 2023-11-15T23:13:20Z ghcr.io/example-org/runner:stable ghcr.io/example-org/runner@sha256:{{ 'c' * 64 }} first-apply"
+            - "1700090001 2023-11-15T23:13:21Z ghcr.io/example-org/runner:nightly ghcr.io/other-org/runner@sha256:{{ 'd' * 64 }} refreshed"
+            - "not a history line"
+        github_actions_runner__container: {Config: {Image: "ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }}"}}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__refresh | bool
+          - github_actions_runner__history | length == 2
+          - github_actions_runner__history[-1].event == 'refreshed'
+          - github_actions_runner__recorded == 'ghcr.io/example-org/runner@sha256:' ~ 'b' * 64
+          - github_actions_runner__image_ref == github_actions_runner__recorded
+          - not github_actions_runner__image_current
+          - github_actions_runner__compose_env.GITHUB_ACTIONS_RUNNER_IMAGE == github_actions_runner__recorded
+          - >-
+            github_actions_runner__compose_docker
+            == ['env', 'GITHUB_ACTIONS_RUNNER_IMAGE=' ~ github_actions_runner__recorded, 'docker']
+        fail_msg: "history read as {{ github_actions_runner__history }}"
+
+    - name: Assert a runner left down by a failed rollback is reported, and a later refresh clears it
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history:
+          rc: 0
+          stdout_lines: "{{ item.lines }}"
+      ansible.builtin.assert:
+        that:
+          - (github_actions_runner__refresh_down | bool) == item.down
+        fail_msg: "down {{ github_actions_runner__refresh_down }} for {{ item.lines }}"
+      loop:
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"]
+          down: true
+        - lines:
+            - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"
+            - "1700086400 2023-11-15T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'b' * 64 }} refreshed"
+          down: false
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rolled-back"]
+          down: false
+        - lines: []
+          down: false
+      loop_control:
+        label: "{{ item.down }}"
+
+    - name: Assert a first apply takes the pulled digest of the tag's own repository
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'docker.io/library/runner:nightly'}
+        github_actions_runner__refresh_history: {rc: 1, stdout_lines: []}
+        github_actions_runner__refresh_pulled:
+          rc: 0
+          stdout: >-
+            {{ [{'RepoDigests': ['registry.example/runner@sha256:' ~ 'c' * 64, 'runner@sha256:' ~ 'd' * 64]}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__recorded == ''
+          - github_actions_runner__pulled == 'docker.io/library/runner@sha256:' ~ 'd' * 64
+          - github_actions_runner__image_ref == github_actions_runner__pulled
+
+    - name: Assert a dry run of a first apply falls back to the tag, and a pinned instance to its pin
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history: {skipped: true}
+        github_actions_runner__refresh_pulled: {skipped: true}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__image_ref == 'ghcr.io/example-org/runner:nightly'
+          - "'ghcr.io/example-org/runner:nightly' is match(github_actions_runner__tag_pattern)"
+          - "('ghcr.io/example-org/runner:nightly@sha256:' ~ 'a' * 64) is not match(github_actions_runner__tag_pattern)"
+          - "'ghcr.io/example-org/runner' is not match(github_actions_runner__tag_pattern)"
+          - "'*-*-* 02..04:00/10:00' is match(github_actions_runner__window_pattern)"
+          - "'daily\nExecStartPre=/bin/true' is not match(github_actions_runner__window_pattern)"
+
+    - name: Assert a pinned instance keeps its pin and its Docker client
+      vars:
+        github_actions_runner_instance: {name: example-build-01, labels: [build], cpus: 4, memory: 8192}
+        github_actions_runner__container: {Config: {Image: "ghcr.io/example-org/runner@sha256:{{ 'f' * 64 }}"}}
+      ansible.builtin.assert:
+        that:
+          - not (github_actions_runner__refresh | bool)
+          - github_actions_runner__image_ref == github_actions_runner_image
+          - github_actions_runner__image_current
+          - github_actions_runner__compose_docker == ['docker']
+          - not (github_actions_runner__refresh_any | bool)
+
+    - name: Assert the refresh units of both daemons
+      vars:
+        github_actions_runner_instance:
+          name: example-build-01
+          labels: [build]
+          cpus: 4
+          memory: 8192
+          image_tag: ghcr.io/example-org/runner:nightly
+          refresh_window: "*-*-* 02..04:00/10:00"
+        github_actions_runner__account_entry: {stdout: "runner:x:1001:1001::/home/runner:/bin/sh"}
+        local_probes_units: "{{ playbook_dir }}/../roles/github_actions_runner/templates"
+        local_probes_rootful: "{{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.service.j2') }}"
+        local_probes_rootless: >-
+          {{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.service.j2',
+                    template_vars={'github_actions_runner_daemon': 'rootless', 'github_actions_runner_account': 'runner'}) }}
+        local_probes_timer: "{{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.timer.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_rootful is not search('(?m)^User=')
+          - local_probes_rootful is search('(?m)^Environment=DOCKER_HOST=unix:///var/run/docker.sock$')
+          - local_probes_rootful is search('(?m)^After=network-online.target docker.service$')
+          - >-
+            local_probes_rootful is search('(?m)^ExecStart=/usr/local/libexec/github-actions-runner-refresh example-build-01
+            /etc/github-actions-runner/example-build-01 ghcr.io/example-org/runner:nightly
+            /var/lib/github-actions-runner/example-build-01 300$')
+          - local_probes_rootless is search('(?m)^User=runner$')
+          - local_probes_rootless is search('(?m)^Environment=XDG_RUNTIME_DIR=/run/user/1001$')
+          - local_probes_rootless is search('(?m)^Environment=DOCKER_HOST=unix:///run/user/1001/docker.sock$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_rootful }}"
+
+    - name: Run the image refresh script against a stand-in Docker client
+      block:
+        - name: Create a scratch directory for the refresh script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .runner-refresh
+          register: local_probes_refresh_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_refresh_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in Docker client
+          ansible.builtin.copy:
+            dest: "{{ local_probes_refresh_dir.path }}/bin/docker"
+            mode: "0755"
+            content: "{{ local_probes_fake_docker }}"
+
+        - name: Run the refresh script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_refresh_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/github_actions_runner/files/github-actions-runner-refresh.sh"
+              - "{{ local_probes_refresh_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_refresh_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_refresh
+          changed_when: false
+
+        - name: Assert each case of the refresh script
+          ansible.builtin.assert:
+            that:
+              - local_probes_refresh.stdout_lines | select('match', '^case ') | list == local_probes_refresh_expected
+            fail_msg: "{{ local_probes_refresh.stdout_lines }}"
+      always:
+        - name: Remove the refresh scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_refresh_dir.path }}"
+            state: absent
+          when: local_probes_refresh_dir.path is defined
+
+    - name: Read whether the control node parses calendar expressions
+      ansible.builtin.stat:
+        path: /usr/bin/systemd-analyze
+      register: local_probes_systemd_analyze
+
+    - name: Run the refresh window probe
+      ansible.builtin.command:
+        argv: [systemd-analyze, calendar, --, "{{ item }}"]
+      loop: ["*-*-* 02..04:00/10:00", "every night"]
+      register: local_probes_windows
+      changed_when: false
+      failed_when: false
+      when: local_probes_systemd_analyze.stat.exists
+
+    - name: Assert the window probe accepts a calendar expression and refuses prose
+      ansible.builtin.assert:
+        that:
+          - local_probes_windows.results | map(attribute='rc') | list == [0, 1]
+      when: local_probes_systemd_analyze.stat.exists
 
     - name: Run the socket and volume probes on scratch files
       block:

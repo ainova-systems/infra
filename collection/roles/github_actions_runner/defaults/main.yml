@@ -29,6 +29,23 @@ github_actions_runner_group: ""
 # ("Image contract").
 github_actions_runner_image: ""
 
+# Image refresh (opt-in): an instance whose image_tag is non-empty follows that tag instead of a digest pin.
+# A timer pulls the tag inside the refresh window and moves an idle runner to the new digest; apply keeps the
+# last digest recorded on the host and pulls the tag only when none is recorded. README "Image refresh".
+# Image followed by tag: <registry>/<repo>:<tag>, no digest. Empty: every instance is pinned by digest.
+github_actions_runner_image_tag: ""
+# Refresh window: a systemd calendar expression (OnCalendar) of the times a refresh is tried, outside job
+# hours. Give one that fires repeatedly inside the window (*-*-* 02..04:00/10:00 tries every ten minutes from
+# 02:00 to 04:50), so a busy runner is retried until the window ends. Required with image_tag.
+github_actions_runner_refresh_window: ""
+# Seconds a refreshed container has to log "Listening for Jobs" before the previous digest comes back.
+github_actions_runner_refresh_listen_timeout: 300
+# Hours since the last successful refresh run after which check fails.
+github_actions_runner_refresh_max_age_hours: 48
+# Root-owned directory of the refresh state, one <name>/ per following instance (owned by the account that
+# runs the runners): history (every digest taken, with its time) and checked (time of the last success).
+github_actions_runner_state_dir: /var/lib/github-actions-runner
+
 # Instances on this host. Keys:
 #   name        runner and container name, lowercase [a-z0-9-], unique per registration scope (required)
 #   labels      list of custom labels; the runner adds self-hosted, OS and architecture itself (required)
@@ -38,7 +55,10 @@ github_actions_runner_image: ""
 #   volume      data volume name holding the registration and work directory (default <name>-data)
 #   adopt       true: take over an existing volume this role did not create, and replace an idle foreign
 #               container of the same name that mounts it (migration); default false
-#   image       image of this instance, pinned by digest; default github_actions_runner_image
+#   image       image of this instance, pinned by digest; default github_actions_runner_image. Not set
+#               together with a non-empty image_tag
+#   image_tag   image followed by tag (image refresh); default github_actions_runner_image_tag, "" pins
+#   refresh_window  calendar expression of the refresh window; default github_actions_runner_refresh_window
 #   env         extra non-secret environment of this instance, merged over github_actions_runner_extra_env
 #   deregister  on state absent, remove the forge registration first; default true
 #   purge       on state absent, also delete the data volume and definition; default false

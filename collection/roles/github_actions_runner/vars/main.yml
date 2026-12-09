@@ -2,16 +2,36 @@
 # Internal, lazily evaluated values. Not inputs: set the documented variables in defaults/main.yml instead.
 
 # Instance keys an entry may carry; anything else is refused.
-github_actions_runner__instance_keys: [name, labels, cpus, memory, state, volume, adopt, image, env, deregister, purge]
+github_actions_runner__instance_keys:
+  [name, labels, cpus, memory, state, volume, adopt, image, image_tag, refresh_window, env, deregister, purge]
 
 # A digest-pinned image reference: <registry>/<repo>[:<tag>]@sha256:<64 hex>.
 github_actions_runner__image_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[a-f0-9]{64}$'
+# An image reference by tag, no digest: <registry>/<repo>:<tag> (image refresh).
+github_actions_runner__tag_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$'
+# A refresh window: characters of a systemd calendar expression only, so it cannot break out of its unit line.
+github_actions_runner__window_pattern: '^[A-Za-z0-9*:.,/~ +-]+$'
 
 # Container environment keys: well formed, and never naming a secret.
 github_actions_runner__env_key_pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
 github_actions_runner__secret_key_pattern: '(?i)(token|secret|passw|key|credential)'
 
 github_actions_runner__rootless: "{{ github_actions_runner_daemon == 'rootless' }}"
+
+# Image refresh: the root-owned script every refresh timer runs. It is installed while any instance that holds
+# capacity follows a tag, and removed otherwise.
+github_actions_runner__refresh_command: /usr/local/libexec/github-actions-runner-refresh
+github_actions_runner__refresh_any: >-
+  {%- set ns = namespace(found=false) -%}
+  {%- for runner in github_actions_runner__active -%}
+  {%-   if (runner.image_tag | default(github_actions_runner_image_tag) | length) > 0 -%}
+  {%-     set ns.found = true -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.found }}
+# Variable the Compose definition of a following instance reads its image from: the role and the refresh script
+# set it to the recorded digest for every Compose command.
+github_actions_runner__image_env: GITHUB_ACTIONS_RUNNER_IMAGE
 
 # Boot configuration of br_netfilter, owned by this role (rootless mode).
 github_actions_runner__modules_load_file: /etc/modules-load.d/github-actions-runner.conf
@@ -107,6 +127,14 @@ github_actions_runner__state: "{{ github_actions_runner_instance.state | default
 github_actions_runner__volume: "{{ github_actions_runner_instance.volume | default(github_actions_runner_instance.name ~ '-data') }}"
 github_actions_runner__adopt: "{{ github_actions_runner_instance.adopt | default(false) | bool }}"
 github_actions_runner__image: "{{ github_actions_runner_instance.image | default(github_actions_runner_image) }}"
+github_actions_runner__image_tag: "{{ github_actions_runner_instance.image_tag | default(github_actions_runner_image_tag) }}"
+github_actions_runner__refresh: "{{ github_actions_runner__image_tag | length > 0 }}"
+github_actions_runner__refresh_window: >-
+  {{ github_actions_runner_instance.refresh_window | default(github_actions_runner_refresh_window) }}
+github_actions_runner__image_repo: "{{ github_actions_runner__image_tag | regex_replace(':[^:/]+$', '') }}"
+github_actions_runner__refresh_unit: "github-actions-runner-refresh-{{ github_actions_runner_instance.name }}"
+github_actions_runner__refresh_unit_dir: /etc/systemd/system
+github_actions_runner__refresh_dir: "{{ github_actions_runner_state_dir }}/{{ github_actions_runner_instance.name }}"
 github_actions_runner__env: "{{ github_actions_runner_extra_env | combine(github_actions_runner_instance.env | default({})) }}"
 github_actions_runner__deregister: "{{ github_actions_runner_instance.deregister | default(true) | bool }}"
 github_actions_runner__purge: "{{ github_actions_runner_instance.purge | default(false) | bool }}"
@@ -173,6 +201,74 @@ github_actions_runner__holds_volume: >-
   {{ github_actions_runner__container.Mounts | default([], true)
      | selectattr('Destination', 'equalto', github_actions_runner_data_path)
      | selectattr('Name', 'defined') | selectattr('Name', 'equalto', github_actions_runner__volume) | list | length == 1 }}
+
+# Image refresh state (tasks/probe.yml), interpreted. The history holds one line per digest taken:
+# "<epoch> <UTC time> <tag reference> <repository>@sha256:<digest> <event>"; the last line of the followed tag
+# names the digest the container runs. Lines of another tag (the tag was changed) do not count.
+# The last refresh went back to a previous digest that did not listen either: the runner is down until a refresh
+# takes a digest that listens (files/github-actions-runner-refresh.sh).
+github_actions_runner__refresh_down: >-
+  {{ (github_actions_runner__history | last | default({})).event | default('') == 'rollback-not-listening' }}
+github_actions_runner__history: >-
+  {%- set ns = namespace(lines=[]) -%}
+  {%- for line in github_actions_runner__refresh_history.stdout_lines | default([]) -%}
+  {%-   set f = line.split() -%}
+  {%-   if f | length == 5 and f[0] is match('^[0-9]+$') and f[2] == github_actions_runner__image_tag
+          and f[3] is match(github_actions_runner__image_pattern)
+          and f[3].startswith(github_actions_runner__image_repo ~ '@sha256:') -%}
+  {%-     set ns.lines = ns.lines + [{'epoch': f[0] | int, 'time': f[1], 'image': f[3], 'event': f[4]}] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.lines }}
+github_actions_runner__recorded: >-
+  {{ (github_actions_runner__history | last).image if github_actions_runner__history | length > 0 else '' }}
+# Repository names Docker prints without the default registry and its library/ namespace.
+github_actions_runner__repo_key: >-
+  {{ github_actions_runner__image_repo | regex_replace('^docker[.]io/', '') | regex_replace('^library/', '') }}
+# Digest of the tag pulled on a first apply (no digest recorded yet), from the image's RepoDigests.
+github_actions_runner__pulled: >-
+  {%- set ns = namespace(found='') -%}
+  {%- if (github_actions_runner__refresh_pulled.rc | default(1)) == 0 -%}
+  {%-   for ref in (github_actions_runner__refresh_pulled.stdout | from_json)[0].RepoDigests | default([], true) -%}
+  {%-     if ns.found == '' and (ref.split('@')[0] | regex_replace('^docker[.]io/', '') | regex_replace('^library/', ''))
+            == github_actions_runner__repo_key and ref.split('@')[-1] is match('^sha256:[a-f0-9]{64}$') -%}
+  {%-       set ns.found = github_actions_runner__image_repo ~ '@' ~ ref.split('@')[-1] -%}
+  {%-     endif -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {{ ns.found }}
+# Image the container runs: the pin, or for a following instance the recorded digest (the one just pulled on a
+# first apply). Only a dry run of a first apply, which pulls nothing, falls back to the tag itself.
+github_actions_runner__image_ref: >-
+  {{ (github_actions_runner__recorded or github_actions_runner__pulled or github_actions_runner__image_tag)
+     if github_actions_runner__refresh | bool else github_actions_runner__image }}
+# A following instance's digest is not in its definition (nor its identity): compare the container's image.
+github_actions_runner__image_current: >-
+  {{ not (github_actions_runner__refresh | bool)
+     or (github_actions_runner__container.Config.Image | default('')) == github_actions_runner__image_ref }}
+# Environment of every Compose command: the image a following definition interpolates (unused by a pinned one).
+github_actions_runner__compose_env: >-
+  {{ github_actions_runner__module_env | combine({github_actions_runner__image_env: github_actions_runner__image_ref}) }}
+# Check (tasks/check_refresh.yml): whole hours since the recorded digest was taken and since the last successful
+# refresh run, by the host's clock; -1 when there is none.
+github_actions_runner__taken_hours: >-
+  {{ (((github_actions_runner__refresh_now.stdout | trim | int) - github_actions_runner__history[-1].epoch) // 3600)
+     if github_actions_runner__history | length > 0 else -1 }}
+github_actions_runner__checked_hours: >-
+  {{ (((github_actions_runner__refresh_now.stdout | trim | int) - (github_actions_runner__refresh_checked.stdout | trim | int)) // 3600)
+     if (github_actions_runner__refresh_checked.rc | default(1)) == 0
+        and (github_actions_runner__refresh_checked.stdout | trim) is match('^[0-9]+$') else -1 }}
+# First apply of a following instance: append the pulled digest to the history in the refresh script's format,
+# mark the run successful, and print it to the journal. Arguments: tag, image@digest, state directory, name.
+github_actions_runner__record_first: >-
+  printf '%s %s %s %s first-apply\n' "$(date +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >> "$3/history"
+  && date +%s > "$3/checked"
+  && logger -t github-actions-runner-refresh "github-actions-runner-refresh $4: first-apply: took $2"
+# Docker client of the Compose commands run through the command module (rootless: runuser env -i drops the
+# task environment, so the image goes on the command line).
+github_actions_runner__compose_docker: >-
+  {{ (github_actions_runner__as_account + ['env', github_actions_runner__image_env ~ '=' ~ github_actions_runner__image_ref, 'docker'])
+     if github_actions_runner__refresh | bool else github_actions_runner__docker }}
 
 # Throwaway-container wrapper: read the token from stdin into the variable config.sh reads, then exec config.sh.
 github_actions_runner__stdin_exec: 'IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && exec "$0" "$@"'

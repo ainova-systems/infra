@@ -1,0 +1,16 @@
+# Managed by the github_actions_runner role; changes here are overwritten.
+[Unit]
+Description=Image refresh of runner {{ github_actions_runner__name }} from {{ github_actions_runner__image_tag }}
+Wants=network-online.target
+After=network-online.target{{ '' if github_actions_runner__rootless | bool else ' docker.service' }}
+
+[Service]
+Type=oneshot
+{% if github_actions_runner__rootless | bool %}
+User={{ github_actions_runner_account }}
+Environment=XDG_RUNTIME_DIR=/run/user/{{ github_actions_runner__account_uid }}
+{% endif %}
+Environment=DOCKER_HOST={{ github_actions_runner__docker_host }}
+ExecStart={{ github_actions_runner__refresh_command }} {{ github_actions_runner__name }} {{ github_actions_runner__dir }} {{ github_actions_runner__image_tag }} {{ github_actions_runner__refresh_dir }} {{ github_actions_runner_refresh_listen_timeout }}
+# A pull of several GB, then a new container and possibly the previous one, each given the listen timeout.
+TimeoutStartSec={{ 3600 + 2 * (github_actions_runner_refresh_listen_timeout | int) }}

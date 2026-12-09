@@ -1,0 +1,84 @@
+---
+# Read-only check of the image refresh of a following instance (loop_var github_actions_runner_instance): its
+# units equal the role's, the timer is enabled and active, a digest is recorded and the container runs it, and
+# (state present) the last successful refresh run is recent. The digest and its age are reported.
+
+- name: Read the refresh units of {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: [cat, --, "{{ github_actions_runner__refresh_unit_dir }}/{{ github_actions_runner__refresh_unit }}.{{ item }}"]
+  loop: [service, timer]
+  register: github_actions_runner__refresh_unit_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the refresh timer state of {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - "{{ github_actions_runner__refresh_unit }}.timer"
+      - --property=UnitFileState
+      - --property=ActiveState
+  register: github_actions_runner__refresh_timer_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Read as the account that writes it (rootless), like the history (tasks/probe.yml).
+- name: Read the last successful refresh of {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: "{{ github_actions_runner__as_account + ['cat', '--', github_actions_runner__refresh_dir ~ '/checked'] }}"
+  register: github_actions_runner__refresh_checked
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the host clock for {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: [date, +%s]
+  register: github_actions_runner__refresh_now
+  changed_when: false
+  check_mode: false
+
+- name: Report the image of {{ github_actions_runner__name }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ github_actions_runner__name }} follows {{ github_actions_runner__image_tag }}:
+      {{ (github_actions_runner__recorded.split('@')[-1] ~ ' taken ' ~ github_actions_runner__history[-1].time ~ ' ('
+          ~ github_actions_runner__taken_hours ~ ' h ago, ' ~ github_actions_runner__history[-1].event ~ ')')
+         if github_actions_runner__recorded else 'no digest recorded' }};
+      last successful refresh run
+      {{ (github_actions_runner__checked_hours ~ ' h ago') if github_actions_runner__checked_hours | int >= 0 else 'never' }}
+
+- name: Assert the image refresh of {{ github_actions_runner__name }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        github_actions_runner__refresh_unit_files.results | selectattr('rc', 'equalto', 0) | list | length == 2
+      - >-
+        (github_actions_runner__refresh_unit_files.results[0].stdout | trim)
+        == (lookup('ansible.builtin.template', 'refresh.service.j2') | trim)
+      - >-
+        (github_actions_runner__refresh_unit_files.results[1].stdout | trim)
+        == (lookup('ansible.builtin.template', 'refresh.timer.j2') | trim)
+      - "'UnitFileState=enabled' in github_actions_runner__refresh_timer_state.stdout_lines"
+      - "'ActiveState=active' in github_actions_runner__refresh_timer_state.stdout_lines"
+      - github_actions_runner__recorded | length > 0
+      - >-
+        not github_actions_runner__container_exists
+        or github_actions_runner__container.Config.Image == github_actions_runner__recorded
+      - not github_actions_runner__refresh_down | bool
+      - >-
+        github_actions_runner__state != 'present'
+        or (github_actions_runner__checked_hours | int >= 0
+            and github_actions_runner__checked_hours | int < github_actions_runner_refresh_max_age_hours)
+    fail_msg: >-
+      {{ github_actions_runner__name }}: the refresh units differ from the role, the timer
+      {{ github_actions_runner__refresh_unit }}.timer is not enabled and active, no digest of
+      {{ github_actions_runner__image_tag }} is recorded, the container does not run the recorded digest,
+      the last refresh went back to a previous digest that does not listen either
+      (docker logs {{ github_actions_runner__name }}), or the last successful refresh run is older than
+      {{ github_actions_runner_refresh_max_age_hours }} h.
+      See journalctl -u {{ github_actions_runner__refresh_unit }}.service; apply the role for units, timer and digest.
+    quiet: true

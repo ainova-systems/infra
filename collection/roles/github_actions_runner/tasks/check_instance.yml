@@ -36,7 +36,7 @@
 - name: Assert the container matches its definition for {{ github_actions_runner__name }}
   ansible.builtin.assert:
     that:
-      - github_actions_runner__container.Config.Image == github_actions_runner__image
+      - github_actions_runner__container.Config.Image == github_actions_runner__image_ref
       - github_actions_runner__identity_current
       - not github_actions_runner__container.HostConfig.Privileged
       - github_actions_runner__container.HostConfig.NanoCpus == (github_actions_runner_instance.cpus * 1000000000) | int
@@ -54,6 +54,34 @@
   when:
     - github_actions_runner__state != 'absent'
     - github_actions_runner__container_exists
+
+- name: Check the image refresh of {{ github_actions_runner__name }}
+  ansible.builtin.include_tasks: check_refresh.yml
+  when:
+    - github_actions_runner__refresh | bool
+    - github_actions_runner__state != 'absent'
+
+- name: Read the refresh leftovers of {{ github_actions_runner__name }}
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ github_actions_runner__refresh_unit_dir }}/{{ github_actions_runner__refresh_unit }}.timer"
+    - "{{ github_actions_runner__refresh_unit_dir }}/{{ github_actions_runner__refresh_unit }}.service"
+    - "{{ github_actions_runner__refresh_dir }}"
+  register: github_actions_runner__refresh_leftovers
+  when: not (github_actions_runner__refresh | bool) or github_actions_runner__state == 'absent'
+
+- name: Assert no image refresh remains for {{ github_actions_runner__name }}
+  ansible.builtin.assert:
+    that:
+      - github_actions_runner__refresh_leftovers.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      {{ github_actions_runner__name }} is pinned by digest or absent, but its refresh timer, units or state
+      remain: {{ github_actions_runner__refresh_leftovers.results | selectattr('stat.exists') | map(attribute='item')
+      | join(', ') }}. Apply the role.
+    quiet: true
+  when: not (github_actions_runner__refresh | bool) or github_actions_runner__state == 'absent'
 
 - name: Assert registered and stopped for {{ github_actions_runner__name }}
   ansible.builtin.assert:

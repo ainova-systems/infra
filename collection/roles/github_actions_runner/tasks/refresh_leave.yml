@@ -1,0 +1,38 @@
+---
+# Remove the image refresh of an instance that is pinned by digest or absent (loop_var
+# github_actions_runner_instance): its timer, its units and its state. Nothing to do on a host that never
+# followed a tag.
+
+- name: Read the refresh timer of {{ github_actions_runner__name }}
+  ansible.builtin.stat:
+    path: "{{ github_actions_runner__refresh_unit_dir }}/{{ github_actions_runner__refresh_unit }}.timer"
+    get_checksum: false
+  register: github_actions_runner__refresh_timer_file
+
+- name: Stop the refresh timer of {{ github_actions_runner__name }}
+  ansible.builtin.systemd_service:
+    name: "{{ github_actions_runner__refresh_unit }}.timer"
+    enabled: false
+    state: stopped
+  when:
+    - github_actions_runner__refresh_timer_file.stat.exists
+    - not ansible_check_mode
+
+- name: Remove the refresh units of {{ github_actions_runner__name }}
+  ansible.builtin.file:
+    path: "{{ github_actions_runner__refresh_unit_dir }}/{{ github_actions_runner__refresh_unit }}.{{ item }}"
+    state: absent
+  loop: [service, timer]
+  register: github_actions_runner__refresh_removed
+
+- name: Reload systemd after removing the refresh units of {{ github_actions_runner__name }}
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - github_actions_runner__refresh_removed is changed
+    - not ansible_check_mode
+
+- name: Remove the refresh state of {{ github_actions_runner__name }}
+  ansible.builtin.file:
+    path: "{{ github_actions_runner__refresh_dir }}"
+    state: absent
