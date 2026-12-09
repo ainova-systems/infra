@@ -138,4 +138,6 @@ else
   record "$running" rollback-not-listening
   say "$running is not listening either; see docker logs $name"
 fi
+# The rejected digest is not run again until the tag moves, and an image is several GB on a small disk.
+docker image rm "$candidate" >/dev/null 2>&1 || true
 exit 1

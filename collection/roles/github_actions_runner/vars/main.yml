@@ -205,6 +205,10 @@ github_actions_runner__holds_volume: >-
 # Image refresh state (tasks/probe.yml), interpreted. The history holds one line per digest taken:
 # "<epoch> <UTC time> <tag reference> <repository>@sha256:<digest> <event>"; the last line of the followed tag
 # names the digest the container runs. Lines of another tag (the tag was changed) do not count.
+# The last refresh went back to a previous digest that did not listen either: the runner is down until a refresh
+# takes a digest that listens (files/github-actions-runner-refresh.sh).
+github_actions_runner__refresh_down: >-
+  {{ (github_actions_runner__history | last | default({})).event | default('') == 'rollback-not-listening' }}
 github_actions_runner__history: >-
   {%- set ns = namespace(lines=[]) -%}
   {%- for line in github_actions_runner__refresh_history.stdout_lines | default([]) -%}

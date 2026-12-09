@@ -68,6 +68,7 @@
       - >-
         not github_actions_runner__container_exists
         or github_actions_runner__container.Config.Image == github_actions_runner__recorded
+      - not github_actions_runner__refresh_down | bool
       - >-
         github_actions_runner__state != 'present'
         or (github_actions_runner__checked_hours | int >= 0
@@ -75,7 +76,9 @@
     fail_msg: >-
       {{ github_actions_runner__name }}: the refresh units differ from the role, the timer
       {{ github_actions_runner__refresh_unit }}.timer is not enabled and active, no digest of
-      {{ github_actions_runner__image_tag }} is recorded, the container does not run the recorded digest, or the last
-      successful refresh run is older than {{ github_actions_runner_refresh_max_age_hours }} h. See journalctl -u
-      {{ github_actions_runner__refresh_unit }}.service; apply the role for units, timer and digest.
+      {{ github_actions_runner__image_tag }} is recorded, the container does not run the recorded digest,
+      the last refresh went back to a previous digest that does not listen either
+      (docker logs {{ github_actions_runner__name }}), or the last successful refresh run is older than
+      {{ github_actions_runner_refresh_max_age_hours }} h.
+      See journalctl -u {{ github_actions_runner__refresh_unit }}.service; apply the role for units, timer and digest.
     quiet: true

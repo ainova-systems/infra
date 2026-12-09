@@ -172,7 +172,8 @@
         checked=no kept= removed= rejected=
       - >-
         case rolled-back rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,rolled-back
-        checked=no kept={{ local_probes_refresh_keep }} removed={{ local_probes_refresh_r }}:refresh-previous-runner-01
+        checked=no kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:bbb
         rejected={{ local_probes_refresh_r }}@sha256:bbb
       - >-
         case default-registry rc=0 image=docker.io/library/runner@sha256:ccc last=docker.io/library/runner@sha256:ccc,refreshed
@@ -320,6 +321,31 @@
             github_actions_runner__compose_docker
             == ['env', 'GITHUB_ACTIONS_RUNNER_IMAGE=' ~ github_actions_runner__recorded, 'docker']
         fail_msg: "history read as {{ github_actions_runner__history }}"
+
+    - name: Assert a runner left down by a failed rollback is reported, and a later refresh clears it
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history:
+          rc: 0
+          stdout_lines: "{{ item.lines }}"
+      ansible.builtin.assert:
+        that:
+          - (github_actions_runner__refresh_down | bool) == item.down
+        fail_msg: "down {{ github_actions_runner__refresh_down }} for {{ item.lines }}"
+      loop:
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"]
+          down: true
+        - lines:
+            - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"
+            - "1700086400 2023-11-15T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'b' * 64 }} refreshed"
+          down: false
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rolled-back"]
+          down: false
+        - lines: []
+          down: false
+      loop_control:
+        label: "{{ item.down }}"
 
     - name: Assert a first apply takes the pulled digest of the tag's own repository
       vars:
