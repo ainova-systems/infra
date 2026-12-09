@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI: `infra apply` creates the runner registration and removal tokens for the repository or organization the host's `github_actions_runner_scope_url` names, instead of always for the project's origin repository.
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.
 - Contributing: the guarded merge script reads a standing check to its *Why* line, also across a blank line, so its steps digest agrees with the one core's `git-verify-pr` reports and a fresh `ai:verified` no longer reads as stale.
+- `dev_workstation`: a dry run (`infra plan`) of a new host runs through the role and writes nothing. It used to fail at the sudo-rights assert of coding accounts not created yet on Ubuntu 26.04, whose sudo-rs answers `user '<name>' not found`, and then at the signing key download into a directory only the apply creates. It now reports the signing key, Node.js, .NET SDKs, GitHub CLI and account setup a first install adds, and verifies and installs them on the apply as before.
+- `dev_workstation`: `dev_workstation_gh_version` installs again, also once a newer gh is out. The role installs the pinned release's `.deb` from GitHub, verified against the release's checksums file, instead of the GitHub CLI apt repository, which serves only its newest release; an apply removes the apt source and pin earlier releases wrote, and the check reports the installed gh version.
 
 ## [0.5.9] - 2026-12-09
 

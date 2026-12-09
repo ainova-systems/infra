@@ -97,20 +97,19 @@ dev_workstation_node_key_fingerprints:
 dev_workstation_corepack_version: 0.36.0
 dev_workstation_pnpm_fallback_version: 9.15.9
 
-# GitHub CLI from its signed repository, exact version, held. The role never logs it in. The repository serves only
-# its newest release, so this pin follows each gh release: an older pin no longer installs on a fresh host.
+# GitHub CLI, exact version, held: the release's .deb from GitHub, installed only after its SHA-256 matches the
+# release's published checksums file. GitHub keeps every release, so a pin installs on a fresh host for as long as
+# it is set. The role never logs gh in. {version} in the URLs is replaced by the pin; the .deb's file name is the
+# name the checksums file lists.
 dev_workstation_gh_version: 2.106.0
+dev_workstation_gh_download_url: "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_linux_amd64.deb"
+dev_workstation_gh_checksums_url: "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_checksums.txt"
 # Root-owned wrapper at dev_workstation_gh_wrapper_path (ahead of /usr/bin/gh on PATH): it hands gh the token
 # the account stored for its gh scope (agent-auth <scope>), in gh's own environment only; no global token
 # variable and no gh login file (the preflight still refuses ~/.config/gh/hosts.yml). false: plain gh, and a
 # wrapper this role wrote is removed.
 dev_workstation_gh_wrapper: true
 dev_workstation_gh_wrapper_path: /usr/local/bin/gh
-dev_workstation_gh_repo_url: https://cli.github.com/packages
-dev_workstation_gh_key_url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
-dev_workstation_gh_key_fingerprints:
-  - 2C6106201985B60E6C7AC87323F3D4EA75716059
-  - 7F38BBB59D064DBCB3D84D725612B36462313325
 
 # Intelligence CLI, system-wide. Apply installs the pinned version when the host has none or an older one;
 # it never downgrades a newer copy the update timer installed.

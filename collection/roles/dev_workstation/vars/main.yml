@@ -56,7 +56,6 @@ dev_workstation__npm_global_argv: [/usr/bin/npm, ls, --global, --depth=0, --json
 dev_workstation__apt_sources_dir: /etc/apt/sources.list.d
 dev_workstation__apt_repos:
   - {list: nodesource.list, url: "{{ dev_workstation_node_repo_url }}", key_file: /etc/apt/keyrings/nodesource.asc}
-  - {list: github-cli.list, url: "{{ dev_workstation_gh_repo_url }}", key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg}
 # Prints "<file><TAB><signed-by keyrings>" for every active source file in the directory (and the main
 # sources.list beside it) that names the repository URL. apt refuses two entries for one repository with
 # different Signed-By values, so another file naming the URL with another keyring stops the role.
@@ -172,6 +171,50 @@ dev_workstation__gh_routes_of: >-
   {{ out }}
 # The real GitHub CLI the wrapper runs.
 dev_workstation__gh_real: /usr/bin/gh
+
+# The GitHub CLI release package of the pin and the checksums file it is verified against.
+dev_workstation__gh_deb_url: "{{ dev_workstation_gh_download_url | replace('{version}', dev_workstation_gh_version) }}"
+dev_workstation__gh_checksums_url: "{{ dev_workstation_gh_checksums_url | replace('{version}', dev_workstation_gh_version) }}"
+dev_workstation__gh_deb: "{{ dev_workstation_state_dir }}/{{ dev_workstation__gh_deb_url | basename }}"
+# Prints "<version> <want> <ok> <status>" for gh, nothing when dpkg does not know it.
+dev_workstation__gh_status_argv: [dpkg-query, --show, '--showformat=${Version} ${Status}\n', gh]
+# The installed gh version from that probe (registered as dev_workstation_gh_status), empty unless gh is installed.
+dev_workstation__gh_installed: >-
+  {{ (dev_workstation_gh_status.stdout | default('') | trim).split(' ') | first
+     if (dev_workstation_gh_status.stdout | default('') | trim) is match('^\S+ \S+ ok installed$') else '' }}
+
+# The GitHub CLI apt source and version pin that releases up to 0.5.9 wrote. An apply removes such a file only while
+# it holds exactly what the role wrote, and the key once no package source names it any more.
+dev_workstation__gh_legacy_files:
+  - path: /etc/apt/sources.list.d/github-cli.list
+    pattern: '^deb \[arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring\.gpg\] https://\S+ stable main\s*$'
+  - path: /etc/apt/preferences.d/github-cli
+    pattern: '^Package: gh\nPin: version [0-9][0-9A-Za-z.+~-]*\nPin-Priority: 1001\s*$'
+dev_workstation__gh_legacy_key: /etc/apt/keyrings/githubcli-archive-keyring.gpg
+
+# Dry run of a first install: what only an apply creates is not there yet, so the tasks that need it report what
+# they would do and are skipped (an apply never is).
+# The signing key of the current source (loop var dev_workstation_source) has not been staged.
+dev_workstation__key_pending: "{{ ansible_check_mode and not (dev_workstation_key_staged.stat.exists | default(false)) }}"
+# The NodeSource package source is not configured, so apt cannot know the pinned Node.js package.
+dev_workstation__node_pending: "{{ ansible_check_mode and not (dev_workstation_node_source.stat.exists | default(false)) }}"
+# The Intelligence CLI update timer unit has not been written, so systemd cannot enable it.
+dev_workstation__timer_pending: "{{ ansible_check_mode and not (dev_workstation_timer_unit.stat.exists | default(false)) }}"
+# Coding accounts the account tasks cannot run as yet: the account does not exist, or the role's credential
+# preflight they run first is not installed.
+dev_workstation__accounts_pending: >-
+  {{ [] if not ansible_check_mode
+     else (dev_workstation_accounts | map(attribute='name') | list) if not (dev_workstation_preflight_stat.stat.exists | default(false))
+     else (dev_workstation_account_ids.results | default([]) | rejectattr('rc', 'equalto', 0)
+           | map(attribute='dev_workstation_account.name') | list) }}
+
+# Whether sudo's listing for the account of the loop var dev_workstation_user says that account does not exist:
+# "unknown user <name>" from sudo (older releases add a colon) or "user '<name>' not found" from sudo-rs, the
+# default sudo of Ubuntu 26.04.
+dev_workstation__sudo_account_missing: >-
+  {%- set name = dev_workstation_user.dev_workstation_account.name | regex_escape -%}
+  {{ ((dev_workstation_user.stdout | default('')) ~ ' ' ~ (dev_workstation_user.stderr | default('')))
+     is search("(unknown user:? " ~ name ~ "|user '" ~ name ~ "' not found)(\s|$)", ignorecase=True) }}
 
 # The authorized_keys file of the current account (loop_var dev_workstation_account), exactly the declared keys,
 # one per line. The newline is built in a statement: escapes in a bare expression stay literal.

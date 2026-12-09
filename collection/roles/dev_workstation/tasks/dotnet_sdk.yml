@@ -6,8 +6,20 @@
     path: "{{ dev_workstation_dotnet_root }}/sdk/{{ dev_workstation_sdk.version }}"
   register: dev_workstation_sdk_dir
 
+- name: Report the SDK a dry run would install - {{ dev_workstation_sdk.version }}
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ dev_workstation_dotnet_download_url | replace('{version}', dev_workstation_sdk.version) }},
+      verify its sha512 and extract it into {{ dev_workstation_dotnet_root }}
+  when:
+    - ansible_check_mode
+    - not dev_workstation_sdk_dir.stat.exists
+
+# A dry run downloads nothing: the archive would be extracted from a file the dry run never writes.
 - name: Install SDK {{ dev_workstation_sdk.version }}
-  when: not dev_workstation_sdk_dir.stat.exists
+  when:
+    - not ansible_check_mode
+    - not dev_workstation_sdk_dir.stat.exists
   block:
     - name: Download SDK {{ dev_workstation_sdk.version }}
       ansible.builtin.get_url:
