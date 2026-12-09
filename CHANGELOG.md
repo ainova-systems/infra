@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `host_collector`: the host metrics include `system.cpu.utilization` and `system.cpu.logical.count`, so a receiver that shows a host's CPU percentage and core count reads real values instead of a negative percentage and one core.
+
 ### Fixed
 
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.

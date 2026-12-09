@@ -57,7 +57,7 @@ Turning either off removes the account from its group again; with Docker stats o
 | `host_collector_token_file` | `/etc/otelcol-contrib/ingest-token.env` | Absolute path of the token file; its directory is created (0700, the owner's) when missing |
 | `host_collector_token_owner` | `root` | Account that owns the token file and writes it; an owner other than root keeps the file outside `/etc/otelcol-contrib`, in a directory it can write |
 | `host_collector_token_command` | `/usr/local/sbin/host-collector-token` | Root-only command that stores the token and restarts the collector |
-| `host_collector_metrics_interval` | `30s` | Interval of the host metrics (cpu, load, memory, paging, disk, filesystem, network, processes) and the container metrics |
+| `host_collector_metrics_interval` | `30s` | Interval of the host metrics (cpu, load, memory, paging, disk, filesystem, network, processes) and the container metrics. The cpu scraper also sends `system.cpu.utilization` and `system.cpu.logical.count`, which receivers that show a host's CPU percentage and core count read |
 | `host_collector_journal` | `false` | Send the systemd journal as logs |
 | `host_collector_journal_priority` | `info` | Lowest journal priority sent: `emerg` … `debug` |
 | `host_collector_log_stream` | `""` | Stream name sent as the `stream-name` header of log requests, `^[a-z0-9_]+$`; required with the journal on |
