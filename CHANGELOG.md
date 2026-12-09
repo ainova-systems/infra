@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `host_collector`: the host metrics include `system.cpu.utilization` and `system.cpu.logical.count`, so a receiver that shows a host's CPU percentage and core count reads real values instead of a negative percentage and one core.
+- `host_collector`: the host metrics include `system.cpu.utilization`, so a receiver that shows a host's CPU percentage reads a real value instead of a negative one; `system.cpu.logical.count`, which it reads for the core count, is enabled explicitly rather than left to the collector's default.
 
 ### Fixed
 
