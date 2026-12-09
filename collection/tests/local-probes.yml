@@ -157,6 +157,7 @@
       run stopped "$t" false "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" idle
       run pull-fails "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
       run rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run moved-past-rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:ccc"
     local_probes_refresh_r: ghcr.io/example-org/runner
     local_probes_refresh_keep: sha256:0123 ghcr.io/example-org/runner:refresh-previous-runner-01
     local_probes_refresh_expected:
@@ -173,7 +174,7 @@
       - >-
         case rolled-back rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,rolled-back
         checked=no kept={{ local_probes_refresh_keep }}
-        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:bbb
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01
         rejected={{ local_probes_refresh_r }}@sha256:bbb
       - >-
         case default-registry rc=0 image=docker.io/library/runner@sha256:ccc last=docker.io/library/runner@sha256:ccc,refreshed
@@ -189,6 +190,11 @@
       - >-
         case rejected rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
         checked=no kept= removed= rejected={{ local_probes_refresh_r }}@sha256:bbb
+      - >-
+        case moved-past-rejected rc=0 image={{ local_probes_refresh_r }}@sha256:bbb last={{ local_probes_refresh_r }}@sha256:bbb,refreshed
+        checked=yes kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:aaa,{{ local_probes_refresh_r }}@sha256:ccc
+        rejected=
   tasks:
     # Role defaults and vars arrive as vars_files, which outrank play vars: fixtures are facts.
     - name: Set the runner fixtures

@@ -124,7 +124,13 @@ if up "$candidate" && listening; then
   docker image rm "$keep" >/dev/null 2>&1 || true
   docker image rm "$running" >/dev/null 2>&1 || true
   say "released the replaced image $running"
-  rm -f "$rejected"
+  # The tag moved on, so the images of digests rejected before are released too.
+  if [ -f "$rejected" ]; then
+    while IFS= read -r gone; do
+      [ -n "$gone" ] && docker image rm "$gone" >/dev/null 2>&1 || true
+    done <"$rejected"
+    rm -f "$rejected"
+  fi
   exit 0
 fi
 
@@ -138,6 +144,6 @@ else
   record "$running" rollback-not-listening
   say "$running is not listening either; see docker logs $name"
 fi
-# The rejected digest is not run again until the tag moves, and an image is several GB on a small disk.
-docker image rm "$candidate" >/dev/null 2>&1 || true
+# The rejected image stays until the tag moves: every firing pulls the tag first, and a kept image makes that pull
+# cost no download.
 exit 1

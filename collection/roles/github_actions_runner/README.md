@@ -168,7 +168,7 @@ Failure modes:
 |---|---|---|
 | Registry unreachable, tag gone | Nothing changes; the run fails | journal; `check` once `checked` is older than the threshold |
 | Runner busy for the whole window | Nothing changes; tried the next day | journal; `check` after the threshold |
-| New digest does not listen | Back on the previous digest, the digest is rejected until the tag moves and its image removed; the run fails | journal, `history` (`rolled-back`), `check` after the threshold |
+| New digest does not listen | Back on the previous digest; the digest is rejected and its image kept until the tag moves, so a later firing's pull downloads nothing, then removed once a new digest is taken; the run fails | journal, `history` (`rolled-back`), `check` after the threshold |
 | Previous digest does not listen either | `history` records `rollback-not-listening` with the previous digest, its local name stays; the runner stays down until a refresh takes a digest that listens | journal; `check` fails at once, naming the rollback |
 | A job starts in the seconds between the idle check and the stop | That job is cancelled | the job at the forge |
 
