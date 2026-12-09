@@ -14,7 +14,12 @@ receivers:
   hostmetrics:
     collection_interval: {{ host_collector_metrics_interval }}
     scrapers:
-      cpu: {}
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+          system.cpu.logical.count:
+            enabled: true
       load: {}
       memory: {}
       paging: {}

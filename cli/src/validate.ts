@@ -26,7 +26,7 @@ function yamlFiles(path: string): string[] {
 }
 
 /** Variable files of one group_vars/host_vars entry: <name>.yml, <name>.yaml or a <name>/ directory. */
-function varFiles(dir: string, name: string): string[] {
+export function varFiles(dir: string, name: string): string[] {
   return [join(dir, `${name}.yml`), join(dir, `${name}.yaml`), join(dir, name)].flatMap(yamlFiles);
 }
 

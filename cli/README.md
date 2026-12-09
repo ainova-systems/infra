@@ -158,8 +158,12 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
   earlier `ssh`, gets its ed25519 key recorded as a first contact, without a warning, and those lines stay.
   `infra trust <host> SHA256:<fingerprint>` refuses any other key and writes nothing, so a fingerprint read on the host
   console still guards first contact where that matters.
-- A host with `github_actions_runner` gets short-lived registration and removal tokens from the operator's `gh` for
-  the project's origin repository, through the environment of that run only.
+- An apply of a host with `github_actions_runner` gets short-lived registration and removal tokens from the operator's
+  `gh` for the scope its runners register in: the repository or organization that the host's
+  `github_actions_runner_scope_url` names in its `group_vars` or `host_vars`, else, when no variable file sets a literal
+  value, the project's origin repository. A scope off `github.com` gets no token from `gh`, and
+  `GITHUB_ACTIONS_RUNNER_REGISTRATION_TOKEN` or `GITHUB_ACTIONS_RUNNER_REMOVAL_TOKEN` already set in the environment
+  wins. The tokens reach that run only, through its environment.
 - Declared host secrets are typed without echo, or taken from the environment; they reach the run through its
   environment (on Windows `WSLENV`), never a command line, a file or a log.
 

@@ -11,8 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `github_actions_runner`: a runner can follow an image tag instead of a digest pin (`image_tag`, `refresh_window`). A daily timer inside the window moves an idle runner to the tag's new digest, goes back to the previous one when the new image does not start listening, and records every digest taken; `check` reports the digest and fails when no refresh succeeded within 48 hours. Hosts that do not opt in are unchanged.
 
+### Changed
+
+- `host_collector`: the host metrics include `system.cpu.utilization`, so a receiver that shows a host's CPU percentage reads a real value instead of a negative one; `system.cpu.logical.count`, which it reads for the core count, is enabled explicitly rather than left to the collector's default.
+
 ### Fixed
 
+- CLI: `infra apply` creates the runner registration and removal tokens for the repository or organization the host's `github_actions_runner_scope_url` names, instead of always for the project's origin repository.
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.
 - Contributing: the guarded merge script reads a standing check to its *Why* line, also across a blank line, so its steps digest agrees with the one core's `git-verify-pr` reports and a fresh `ai:verified` no longer reads as stale.
 

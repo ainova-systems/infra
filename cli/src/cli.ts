@@ -255,7 +255,7 @@ async function playbookRun(kind: 'check' | 'plan' | 'apply', parsed: Parsed): Pr
 
   const secrets = await hostSecrets(host, kind);
   const runsRunner = host.roles.some((role) => role.split('.').at(-1) === 'github_actions_runner');
-  if (kind === 'apply' && runsRunner && (roles.length === 0 || roles.includes('github_actions_runner'))) Object.assign(secrets, runnerTokens(project));
+  if (kind === 'apply' && runsRunner && (roles.length === 0 || roles.includes('github_actions_runner'))) Object.assign(secrets, runnerTokens(project, host));
   if (runsRunner && !process.stdin.isTTY) runVars.github_actions_runner_token_prompt = false;
 
   if (kind === 'apply' && !flag(parsed, 'yes')) {
