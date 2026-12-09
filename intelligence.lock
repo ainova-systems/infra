@@ -12,5 +12,5 @@ packages:
     requested: "^0.18.2"
     url: "https://github.com/ainova-systems/intelligence-dev-packs.git"
     path: "packs/core"
-    resolved: "v0.18.2"
-    sha: "b760aa2c940e1911fee2d72bdc059eb3eaa82dd2"
+    resolved: "v0.18.4"
+    sha: "9be34250cb5c4f17840cc4e15909518bb5634bcb"
