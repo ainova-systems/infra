@@ -92,6 +92,11 @@ github_actions_runner_identity_env:
 # Additional non-secret container environment. Keys naming a token, secret, password or key are refused.
 github_actions_runner_extra_env: {}
 
+# Factor the runners' CPU limits together may reach over the host's vCPUs: 1 never above them, 1.5 up to 24 CPUs of
+# limits on 16 vCPUs. A limit is a ceiling, not a reservation: give more than 1 where the runners seldom all work at
+# once, and they share the vCPUs when they do. Memory has no such factor: running out of it kills jobs.
+github_actions_runner_cpu_overcommit: 1
+
 # Host memory (MiB) kept free when every runner peaks at once.
 github_actions_runner_memory_reserve_mb: 4096
 

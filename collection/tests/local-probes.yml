@@ -395,6 +395,24 @@
           - github_actions_runner__compose_docker == ['docker']
           - not (github_actions_runner__refresh_any | bool)
 
+    - name: Assert CPU limits fit the host's vCPUs, the overcommit factor and one runner's own ceiling
+      vars:
+        github_actions_runner__vcpus: 16
+        github_actions_runner_cpu_overcommit: "{{ item.factor }}"
+        github_actions_runner_instances: "{{ item.instances }}"
+      ansible.builtin.assert:
+        that:
+          - (github_actions_runner__cpus_fit | bool) == item.fits
+        fail_msg: "fits {{ github_actions_runner__cpus_fit }} for {{ item }}"
+        quiet: true
+      loop:
+        - {factor: 1, instances: [{cpus: 8}, {cpus: 8}], fits: true}
+        - {factor: 1, instances: [{cpus: 8}, {cpus: 8}, {cpus: 0.5}], fits: false}
+        - {factor: 1.5, instances: [{cpus: 12}, {cpus: 12}], fits: true}
+        - {factor: 1.5, instances: [{cpus: 12}, {cpus: 12}, {cpus: 0.5}], fits: false}
+        - {factor: 1.5, instances: [{cpus: 17}], fits: false}
+        - {factor: 1, instances: [], fits: true}
+
     - name: Assert the refresh units of both daemons
       vars:
         github_actions_runner_instance:
