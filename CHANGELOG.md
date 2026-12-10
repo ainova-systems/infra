@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.11] - 2026-12-10
+
 ### Added
 
 - `github_actions_runner`: `github_actions_runner_cpu_overcommit` lets the runners' CPU limits together exceed the host's vCPUs by a factor, for a host whose runners seldom all work at once. The default `1` keeps the refusal as it was.
