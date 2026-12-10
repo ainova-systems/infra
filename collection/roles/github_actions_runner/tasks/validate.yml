@@ -71,6 +71,14 @@
       an absolute path without spaces or %.
     quiet: true
 
+- name: Assert the CPU overcommit factor
+  ansible.builtin.assert:
+    that:
+      - github_actions_runner_cpu_overcommit is number and github_actions_runner_cpu_overcommit is not boolean
+      - github_actions_runner_cpu_overcommit >= 1
+    fail_msg: github_actions_runner_cpu_overcommit must be a number of at least 1.
+    quiet: true
+
 - name: Assert instance definitions
   ansible.builtin.assert:
     that:
@@ -155,13 +163,15 @@
 - name: Assert runner limits fit the host
   ansible.builtin.assert:
     that:
-      - github_actions_runner__active | map(attribute='cpus') | sum <= ansible_facts['processor_vcpus']
+      - github_actions_runner__cpus_fit | bool
       - >-
         (github_actions_runner__active | map(attribute='memory') | sum) + github_actions_runner_memory_reserve_mb
         <= ansible_facts['memtotal_mb']
     fail_msg: >-
-      Runner limits exceed the host: {{ github_actions_runner__active | map(attribute='cpus') | sum }} CPUs for
-      {{ ansible_facts['processor_vcpus'] }} vCPUs, {{ github_actions_runner__active | map(attribute='memory') | sum }} MiB
+      Runner limits exceed the host: {{ github_actions_runner__cpus_total }} CPUs for
+      {{ github_actions_runner__vcpus }} vCPUs (github_actions_runner_cpu_overcommit
+      {{ github_actions_runner_cpu_overcommit }}, no runner above the vCPUs),
+      {{ github_actions_runner__active | map(attribute='memory') | sum }} MiB
       plus {{ github_actions_runner_memory_reserve_mb }} MiB reserve for {{ ansible_facts['memtotal_mb'] }} MiB.
     quiet: true
 

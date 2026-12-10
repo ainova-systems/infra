@@ -58,6 +58,7 @@ the account's user manager (the Ubuntu default); without them the container does
 | `github_actions_runner_data_path` | `/home/runner/actions-runner` | Runner directory in the image; the data volume mounts here |
 | `github_actions_runner_identity_env` | `{url: GITHUB_REPOSITORY_URL, name: RUNNER_NAME, labels: RUNNER_LABELS}` | Variable names the image entrypoint reads |
 | `github_actions_runner_extra_env` | `{}` | Extra non-secret container environment; secret-looking keys are refused |
+| `github_actions_runner_cpu_overcommit` | `1` | Factor the CPU limits together may reach over the host's vCPUs (>= 1). A limit is a ceiling, not a reservation, so a host whose runners seldom all work at once takes more than 1; no single limit exceeds the vCPUs |
 | `github_actions_runner_memory_reserve_mb` | `4096` | Host memory kept free when every runner peaks |
 | `github_actions_runner_registration_token_env` | `GITHUB_ACTIONS_RUNNER_REGISTRATION_TOKEN` | Controller variable carrying a registration token |
 | `github_actions_runner_removal_token_env` | `GITHUB_ACTIONS_RUNNER_REMOVAL_TOKEN` | Controller variable carrying a removal token |
@@ -109,7 +110,7 @@ github_actions_runner_instances:
 
 | Step | Rule |
 |---|---|
-| Inputs | Asserted first: scope URL, digest pin (or followed tag and refresh window, the window parsed by `systemd-analyze calendar` on the host), names, labels, limits, states; total CPUs within the host's vCPUs, total memory plus reserve within host memory |
+| Inputs | Asserted first: scope URL, digest pin (or followed tag and refresh window, the window parsed by `systemd-analyze calendar` on the host), names, labels, limits, states; total CPUs within the host's vCPUs times `github_actions_runner_cpu_overcommit`, total memory plus reserve within host memory |
 | Ownership | A container of the same name not created by this role, or an existing volume without a definition, stops the run; `adopt: true` takes a volume over deliberately and replaces an idle foreign container that mounts it at `github_actions_runner_data_path` (any other foreign container still stops the run) |
 | Stored registration | `.runner` and `.credentials` in the volume mean registered. A partial pair (outside removal), or a `.runner` naming another runner or scope, stops the run; `absent` with `purge: true` clears a partial pair |
 | Registration | Only for a volume with no stored registration. `config.sh` runs in a throwaway container; the token goes module payload, then stdin, then `ACTIONS_RUNNER_INPUT_TOKEN` inside that container. Never an argument, a file, the container definition or the host environment. All token tasks are `no_log` |

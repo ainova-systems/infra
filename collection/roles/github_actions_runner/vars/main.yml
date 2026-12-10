@@ -41,6 +41,14 @@ github_actions_runner__active: >-
   {{ (github_actions_runner_instances | rejectattr('state', 'defined') | list)
      + (github_actions_runner_instances | selectattr('state', 'defined') | rejectattr('state', 'equalto', 'absent') | list) }}
 
+# The CPU limits fit the host: each within its vCPUs (Docker refuses more), together within the overcommit factor.
+github_actions_runner__vcpus: "{{ ansible_facts['processor_vcpus'] }}"
+github_actions_runner__cpus_total: "{{ github_actions_runner__active | map(attribute='cpus') | sum }}"
+github_actions_runner__cpus_fit: >-
+  {{ (github_actions_runner__active | map(attribute='cpus') | sum)
+     <= (github_actions_runner__vcpus | int) * github_actions_runner_cpu_overcommit
+     and github_actions_runner__active | selectattr('cpus', 'gt', github_actions_runner__vcpus | int) | list | length == 0 }}
+
 # Data volume of every instance, defaults applied.
 github_actions_runner__volumes: >-
   {%- set ns = namespace(volumes=[]) -%}
