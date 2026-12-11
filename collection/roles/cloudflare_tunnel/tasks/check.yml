@@ -1,0 +1,200 @@
+---
+# Read-only check: the definition, token file, update script and container match the declared ones, the connector's
+# /ready answers 200, and a followed tag is refreshed on time. One assert lists every failed control; the running
+# version, digest and the age of the last refresh are reported. The token file is read by stat only.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the container, token file and networks
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Read the definition directory and the update script
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ cloudflare_tunnel_base_dir }}"
+    - "{{ cloudflare_tunnel__script }}"
+  register: cloudflare_tunnel__paths
+
+- name: Read the stored definition and update script
+  ansible.builtin.command:
+    argv: [cat, --, "{{ item }}"]
+  loop:
+    - "{{ cloudflare_tunnel__definition }}"
+    - "{{ cloudflare_tunnel__script }}"
+  register: cloudflare_tunnel__contents
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the connector's readiness
+  ansible.builtin.uri:
+    url: "{{ cloudflare_tunnel__ready_url }}"
+    timeout: 10
+  register: cloudflare_tunnel__ready
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__ip | length > 0
+
+- name: Read the connector's metrics for its version
+  ansible.builtin.uri:
+    url: "http://{{ cloudflare_tunnel__ip }}:{{ cloudflare_tunnel_metrics_port }}/metrics"
+    timeout: 10
+    return_content: true
+  register: cloudflare_tunnel__metrics
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__ip | length > 0
+
+- name: Read the refresh units
+  ansible.builtin.command:
+    argv: [cat, --, "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.{{ item }}"]
+  loop: [service, timer]
+  register: cloudflare_tunnel__refresh_unit_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Read the refresh timer state
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ cloudflare_tunnel__refresh_unit }}.timer", --property=UnitFileState, --property=ActiveState]
+  register: cloudflare_tunnel__refresh_timer_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Read the last successful refresh
+  ansible.builtin.command:
+    argv: [cat, --, "{{ cloudflare_tunnel_state_dir }}/checked"]
+  register: cloudflare_tunnel__refresh_checked
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Read the host clock
+  ansible.builtin.command:
+    argv: [date, +%s]
+  register: cloudflare_tunnel__now
+  changed_when: false
+  check_mode: false
+
+- name: Read the refresh leftovers of a pinned host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.timer"
+    - "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.service"
+    - "{{ cloudflare_tunnel_state_dir }}"
+  register: cloudflare_tunnel__refresh_leftovers
+  when: not (cloudflare_tunnel__refresh | bool)
+
+- name: Report the running version
+  ansible.builtin.debug:
+    msg: >-
+      cloudflare_tunnel {{ cloudflare_tunnel_name }}: version {{ cloudflare_tunnel__version }}, image
+      {{ cloudflare_tunnel__container.Config.Image | default('none') }}
+      {%- if cloudflare_tunnel__refresh | bool %}; follows {{ cloudflare_tunnel_image_tag }}:
+      {{ (cloudflare_tunnel__recorded.split('@')[-1] ~ ' taken ' ~ cloudflare_tunnel__history[-1].time ~ ' ('
+          ~ cloudflare_tunnel__taken_hours ~ ' h ago, ' ~ cloudflare_tunnel__history[-1].event ~ ')')
+         if cloudflare_tunnel__recorded else 'no digest recorded' }};
+      last successful refresh run
+      {{ (cloudflare_tunnel__checked_hours ~ ' h ago') if cloudflare_tunnel__checked_hours | int >= 0 else 'never' }}
+      {%- else %}; pinned{% endif %}
+  vars:
+    cloudflare_tunnel__version: >-
+      {{ (cloudflare_tunnel__metrics.content | default('')
+          | regex_search('build_info[{][^}]*version="([^"]+)"', '\1') | default([], true) | first | default('unknown')) }}
+
+- name: Assert cloudflare_tunnel controls
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel__failures | length == 0
+    fail_msg: "cloudflare_tunnel FAILED: {{ cloudflare_tunnel__failures | join('; ') }}"
+    success_msg: "cloudflare_tunnel OK: {{ cloudflare_tunnel_name }} ready on {{ cloudflare_tunnel__ready_url }}"
+    quiet: true
+  vars:
+    cloudflare_tunnel__dir_stat: "{{ cloudflare_tunnel__paths.results[0].stat }}"
+    cloudflare_tunnel__script_stat: "{{ cloudflare_tunnel__paths.results[1].stat }}"
+    cloudflare_tunnel__token_file_stat: "{{ cloudflare_tunnel__token_stat.stat }}"
+    cloudflare_tunnel__attached: "{{ (cloudflare_tunnel__container.NetworkSettings.Networks | default({}, true)).keys() | list }}"
+    cloudflare_tunnel__args: "{{ cloudflare_tunnel__container.Args | default([], true) }}"
+    cloudflare_tunnel__env_names: >-
+      {{ cloudflare_tunnel__container.Config.Env | default([], true) | map('regex_replace', '=.*$', '') | list }}
+    cloudflare_tunnel__token_mount: >-
+      {{ cloudflare_tunnel__container.Mounts | default([], true)
+         | selectattr('Destination', 'equalto', cloudflare_tunnel__token_path)
+         | selectattr('Source', 'equalto', cloudflare_tunnel__token_file) | list | length == 1 }}
+    cloudflare_tunnel__failures_text: >-
+      {{ '' if cloudflare_tunnel__dir_stat.isdir | default(false) and cloudflare_tunnel__dir_stat.uid == 0
+                and cloudflare_tunnel__dir_stat.mode == '0700'
+         else cloudflare_tunnel_base_dir ~ ' is not a root-owned 0700 directory;' }}
+      {{- '' if cloudflare_tunnel__definition_stat.stat.isreg | default(false) and cloudflare_tunnel__definition_stat.stat.uid == 0
+                and cloudflare_tunnel__definition_stat.stat.mode == '0600'
+                and (cloudflare_tunnel__contents.results[0].stdout | default('') | trim)
+                    == (lookup('ansible.builtin.template', 'compose.yml.j2') | trim)
+         else ' definition ' ~ cloudflare_tunnel__definition ~ ' is missing, not root-owned 0600, or differs from the role;' }}
+      {{- '' if cloudflare_tunnel__token_file_stat.isreg | default(false) and not cloudflare_tunnel__token_file_stat.islnk
+                and cloudflare_tunnel__token_file_stat.uid == 0 and cloudflare_tunnel__token_file_stat.gid == 0
+                and cloudflare_tunnel__token_file_stat.mode == '0600' and cloudflare_tunnel__token_file_stat.size > 0
+         else ' token file ' ~ cloudflare_tunnel__token_file ~ ' is missing, empty or not a root:root 0600 file;' }}
+      {{- '' if cloudflare_tunnel__script_stat.isreg | default(false) and cloudflare_tunnel__script_stat.uid == 0
+                and cloudflare_tunnel__script_stat.mode == '0755'
+                and (cloudflare_tunnel__contents.results[1].stdout | default('') | trim)
+                    == (lookup('ansible.builtin.file', 'cloudflare-tunnel-update.sh') | trim)
+         else ' update script ' ~ cloudflare_tunnel__script ~ ' is missing, not root-owned 0755, or differs from the role;' }}
+      {{- (' container ' ~ cloudflare_tunnel_name ~ ' is missing;') if not cloudflare_tunnel__container_exists
+         else (' container ' ~ cloudflare_tunnel_name ~ ' was not created by this role;') if not cloudflare_tunnel__managed
+         else (' container ' ~ cloudflare_tunnel_name ~ ' is not running;') if not cloudflare_tunnel__running
+         else '' }}
+      {{- '' if not cloudflare_tunnel__container_exists or not cloudflare_tunnel__managed
+         or (cloudflare_tunnel__image_current and cloudflare_tunnel__identity_current
+             and cloudflare_tunnel__container.HostConfig.RestartPolicy.Name == 'unless-stopped')
+         else ' container ' ~ cloudflare_tunnel_name ~ ' runs ' ~ (cloudflare_tunnel__container.Config.Image | default('?'))
+              ~ ' or another definition than declared (' ~ cloudflare_tunnel__image_ref ~ ');' }}
+      {{- '' if not cloudflare_tunnel__container_exists
+         or (cloudflare_tunnel__token_mount
+             and '--token-file' in cloudflare_tunnel__args and '--token' not in cloudflare_tunnel__args
+             and cloudflare_tunnel__env_names | select('match', '(?i).*token') | list | length == 0)
+         else ' container ' ~ cloudflare_tunnel_name ~ ' does not read the token from ' ~ cloudflare_tunnel__token_file
+              ~ ' with --token-file alone, or carries a token argument or variable;' }}
+      {{- (' a handover container ' ~ cloudflare_tunnel__handover ~ ' of an interrupted update remains;')
+         if cloudflare_tunnel__handover_exists else '' }}
+      {{- (' network ' ~ (cloudflare_tunnel__network_problems | join(', network ')) ~ ';')
+         if cloudflare_tunnel__network_problems | length > 0 else '' }}
+      {%- for network in cloudflare_tunnel_networks if cloudflare_tunnel__container_exists and network not in cloudflare_tunnel__attached %}
+       container {{ cloudflare_tunnel_name }} is not attached to network {{ network }};
+      {%- endfor %}
+      {{- '' if (cloudflare_tunnel__ready.status | default(-1)) == 200
+         else ' the tunnel connector is not ready (' ~ (cloudflare_tunnel__ready_url if cloudflare_tunnel__ip | length > 0
+              else 'no address on ' ~ cloudflare_tunnel_name ~ '_default') ~ ': '
+              ~ (cloudflare_tunnel__ready.msg | default('no answer')) ~ ');' }}
+      {%- if cloudflare_tunnel__refresh | bool %}
+      {{- '' if cloudflare_tunnel__refresh_unit_files.results | selectattr('rc', 'equalto', 0) | list | length == 2
+                and (cloudflare_tunnel__refresh_unit_files.results[0].stdout | trim)
+                    == (lookup('ansible.builtin.template', 'refresh.service.j2') | trim)
+                and (cloudflare_tunnel__refresh_unit_files.results[1].stdout | trim)
+                    == (lookup('ansible.builtin.template', 'refresh.timer.j2') | trim)
+         else ' the refresh units differ from the role;' }}
+      {{- '' if 'UnitFileState=enabled' in cloudflare_tunnel__refresh_timer_state.stdout_lines
+                and 'ActiveState=active' in cloudflare_tunnel__refresh_timer_state.stdout_lines
+         else ' the timer ' ~ cloudflare_tunnel__refresh_unit ~ '.timer is not enabled and active;' }}
+      {{- '' if cloudflare_tunnel__recorded | length > 0 else ' no digest of ' ~ cloudflare_tunnel_image_tag ~ ' is recorded;' }}
+      {{- ' the last refresh went back to a previous digest that was not ready either (docker logs ' ~ cloudflare_tunnel_name ~ ');'
+         if cloudflare_tunnel__refresh_down | bool else '' }}
+      {{- '' if cloudflare_tunnel__checked_hours | int >= 0
+                and cloudflare_tunnel__checked_hours | int < cloudflare_tunnel_refresh_max_age_hours
+         else ' the last successful refresh run is older than ' ~ cloudflare_tunnel_refresh_max_age_hours
+              ~ ' h (journalctl -u ' ~ cloudflare_tunnel__refresh_unit ~ '.service);' }}
+      {%- else %}
+      {%- for leftover in cloudflare_tunnel__refresh_leftovers.results if leftover.stat.exists %}
+       pinned, but refresh leftover {{ leftover.item }} remains;
+      {%- endfor %}
+      {%- endif %}
+    cloudflare_tunnel__failures: >-
+      {{ (cloudflare_tunnel__failures_text | default('', true)).split(';') | map('trim') | select | list }}

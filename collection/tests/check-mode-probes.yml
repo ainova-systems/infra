@@ -265,3 +265,61 @@
         - {preflight: false, pending: [present, absent]}
       loop_control:
         label: "preflight {{ item.preflight }}"
+
+- name: Plan cloudflare_tunnel's token file on a host that has none
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    check_mode_probes_tunnel_dir: /nonexistent/cloudflare-tunnel
+    # Probe results of a fresh host: no container, no network declared, no token file.
+    check_mode_probes_fresh:
+      cloudflare_tunnel_base_dir: "{{ check_mode_probes_tunnel_dir }}"
+      cloudflare_tunnel__container_info: {rc: 1, stdout: ''}
+      cloudflare_tunnel__network_info: {results: []}
+      cloudflare_tunnel__token_stat: {stat: {exists: false}}
+  tasks:
+    # A given token is planned, not written: the dry run of a first apply goes on past the token.
+    - name: Run cloudflare_tunnel's guard and token tasks in check mode with a token given
+      ansible.builtin.include_role:
+        name: ainova.infra.cloudflare_tunnel
+        tasks_from: "{{ item }}"
+        public: true
+      vars:
+        cloudflare_tunnel_base_dir: "{{ check_mode_probes_fresh.cloudflare_tunnel_base_dir }}"
+        cloudflare_tunnel__container_info: "{{ check_mode_probes_fresh.cloudflare_tunnel__container_info }}"
+        cloudflare_tunnel__network_info: "{{ check_mode_probes_fresh.cloudflare_tunnel__network_info }}"
+        cloudflare_tunnel__token_stat: "{{ check_mode_probes_fresh.cloudflare_tunnel__token_stat }}"
+        cloudflare_tunnel__token: probe-token-not-a-secret
+      loop: [guard, token]
+
+    - name: Assert the token file was planned, not written
+      ansible.builtin.assert:
+        that:
+          - cloudflare_tunnel__token_written is changed
+          - not (check_mode_probes_tunnel_dir ~ '/token') is exists
+
+    # Neither a token nor a stored file: the run stops before any change, naming the secret to declare.
+    - name: Probe the guard without a token
+      block:
+        - name: Run cloudflare_tunnel's guard in check mode without a token or a stored file
+          ansible.builtin.include_role:
+            name: ainova.infra.cloudflare_tunnel
+            tasks_from: guard
+          vars:
+            cloudflare_tunnel_base_dir: "{{ check_mode_probes_fresh.cloudflare_tunnel_base_dir }}"
+            cloudflare_tunnel__container_info: "{{ check_mode_probes_fresh.cloudflare_tunnel__container_info }}"
+            cloudflare_tunnel__network_info: "{{ check_mode_probes_fresh.cloudflare_tunnel__network_info }}"
+            cloudflare_tunnel__token_stat: "{{ check_mode_probes_fresh.cloudflare_tunnel__token_stat }}"
+            cloudflare_tunnel__token: ""
+
+        - name: Fail when a run without a token went on
+          ansible.builtin.fail:
+            msg: the guard accepted a run with neither a token nor a stored token file
+      rescue:
+        - name: Assert the guard named the secret to declare
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert a tunnel token is given or already stored'
+              - ansible_failed_result.msg is search('CLOUDFLARE_TUNNEL_TOKEN is empty')
+            fail_msg: "the probe stopped at {{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"

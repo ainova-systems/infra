@@ -1,0 +1,47 @@
+---
+# Remove the image refresh of a host pinned by digest: its timer, its units and its state. Nothing to do on a host
+# that never followed a tag.
+
+- name: Read the refresh timer
+  ansible.builtin.stat:
+    path: "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.timer"
+    get_checksum: false
+  register: cloudflare_tunnel__refresh_timer_file
+
+- name: Stop the refresh timer
+  ansible.builtin.systemd_service:
+    name: "{{ cloudflare_tunnel__refresh_unit }}.timer"
+    enabled: false
+    state: stopped
+  when:
+    - cloudflare_tunnel__refresh_timer_file.stat.exists
+    - not ansible_check_mode
+
+- name: Remove the refresh units
+  ansible.builtin.file:
+    path: "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.{{ item }}"
+    state: absent
+  loop: [service, timer]
+  register: cloudflare_tunnel__refresh_removed
+
+- name: Reload systemd after removing the refresh units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - cloudflare_tunnel__refresh_removed is changed
+    - not ansible_check_mode
+
+# A failed last run stays listed (not-found failed) after its unit file is gone until its state is reset.
+- name: Reset the state systemd keeps of the removed refresh service
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, "{{ cloudflare_tunnel__refresh_unit }}.service"]
+  changed_when: false
+  failed_when: false
+  when:
+    - cloudflare_tunnel__refresh_removed is changed
+    - not ansible_check_mode
+
+- name: Remove the refresh state
+  ansible.builtin.file:
+    path: "{{ cloudflare_tunnel_state_dir }}"
+    state: absent

@@ -1,0 +1,48 @@
+---
+# Read-only probe shared by apply and check: definition, token file, container, a leftover handover container, declared
+# networks and the recorded digests. The token file is read by stat only, never its content.
+
+- name: Read the definition
+  ansible.builtin.stat:
+    path: "{{ cloudflare_tunnel__definition }}"
+  register: cloudflare_tunnel__definition_stat
+
+- name: Read the token file
+  ansible.builtin.stat:
+    path: "{{ cloudflare_tunnel__token_file }}"
+    get_checksum: false
+  register: cloudflare_tunnel__token_stat
+
+- name: Read the container
+  ansible.builtin.command:
+    argv: [docker, container, inspect, --, "{{ cloudflare_tunnel_name }}"]
+  register: cloudflare_tunnel__container_info
+  changed_when: false
+  failed_when: cloudflare_tunnel__container_info.rc != 0 and 'no such' not in (cloudflare_tunnel__container_info.stderr | lower)
+  check_mode: false
+
+- name: Read a handover container left by an interrupted update
+  ansible.builtin.command:
+    argv: [docker, container, inspect, --format, "{{ '{{.Id}}' }}", --, "{{ cloudflare_tunnel__handover }}"]
+  register: cloudflare_tunnel__handover_info
+  changed_when: false
+  failed_when: cloudflare_tunnel__handover_info.rc != 0 and 'no such' not in (cloudflare_tunnel__handover_info.stderr | lower)
+  check_mode: false
+
+- name: Read the declared networks
+  ansible.builtin.command:
+    argv: [docker, network, inspect, --, "{{ item }}"]
+  loop: "{{ cloudflare_tunnel_networks }}"
+  register: cloudflare_tunnel__network_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the image refresh history
+  ansible.builtin.command:
+    argv: [cat, --, "{{ cloudflare_tunnel_state_dir }}/history"]
+  register: cloudflare_tunnel__refresh_history
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__refresh | bool

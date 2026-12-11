@@ -1,0 +1,24 @@
+---
+# The token file: written from the declared secret when it is given, kept unchanged when it is not (tasks/guard.yml
+# refused a run with neither). Root-only: the connector reads it as root inside its container.
+
+- name: Write the tunnel token
+  ansible.builtin.copy:
+    content: "{{ cloudflare_tunnel__token }}"
+    dest: "{{ cloudflare_tunnel__token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  register: cloudflare_tunnel__token_written
+  no_log: true
+  when: cloudflare_tunnel__token_given | bool
+
+- name: Keep the stored tunnel token root-only
+  ansible.builtin.file:
+    path: "{{ cloudflare_tunnel__token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - not (cloudflare_tunnel__token_given | bool)
+    - cloudflare_tunnel__token_stat.stat.exists

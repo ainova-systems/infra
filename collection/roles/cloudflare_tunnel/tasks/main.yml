@@ -1,0 +1,99 @@
+---
+# Apply: the tunnel connector as the role's Compose container on the declared image and networks, reading the token
+# from its root-only file. Idempotent; every change of the container goes through the update script, which starts the
+# new connector next to the running one and stops the old one only once the new one is ready.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the container, token file and networks
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Guard ownership, networks and the token
+  ansible.builtin.include_tasks: guard.yml
+
+# A pinned host keeps no refresh timer and no refresh state.
+- name: Leave the image refresh
+  ansible.builtin.include_tasks: refresh_leave.yml
+  when: not (cloudflare_tunnel__refresh | bool)
+
+- name: Create the root-owned directory of the definition and the token
+  ansible.builtin.file:
+    path: "{{ cloudflare_tunnel_base_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Store the tunnel token
+  ansible.builtin.include_tasks: token.yml
+
+- name: Create the directory of the update script
+  ansible.builtin.file:
+    path: "{{ cloudflare_tunnel__script | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the update script
+  ansible.builtin.copy:
+    src: cloudflare-tunnel-update.sh
+    dest: "{{ cloudflare_tunnel__script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Take the recorded digest
+  ansible.builtin.include_tasks: refresh_digest.yml
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Read the declared image locally
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", --, "{{ cloudflare_tunnel__image_ref }}"]
+  register: cloudflare_tunnel__image_local
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pull the declared image
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ cloudflare_tunnel__image_ref }}"]
+  changed_when: true
+  when: cloudflare_tunnel__image_local.rc != 0
+
+- name: Write the definition
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ cloudflare_tunnel__definition }}"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: docker compose --file %s config --quiet
+  environment: >-
+    {{ {cloudflare_tunnel__image_env: cloudflare_tunnel__image_ref, cloudflare_tunnel__container_env: cloudflare_tunnel_name} }}
+
+- name: Report the connector change
+  ansible.builtin.debug:
+    msg: >-
+      would start {{ cloudflare_tunnel__image_ref }}
+      {{- (' next to the running ' ~ ('foreign ' if cloudflare_tunnel__foreign else '') ~ 'container ' ~ cloudflare_tunnel_name
+           ~ ', which stops once the new connector is ready') if cloudflare_tunnel__running else '' }}
+  when:
+    - ansible_check_mode
+    - not cloudflare_tunnel__current | bool or cloudflare_tunnel__handover_exists
+
+# Every change of the container, a new token included, starts the new connector before the old one stops.
+- name: Switch the connector to the declared definition and image
+  ansible.builtin.command:
+    argv: "{{ [cloudflare_tunnel__script] + cloudflare_tunnel__script_args + ['switch', cloudflare_tunnel__image_ref] }}"
+  register: cloudflare_tunnel__switch
+  changed_when: true
+  failed_when: cloudflare_tunnel__switch.rc != 0
+  when:
+    - not ansible_check_mode
+    - not cloudflare_tunnel__current | bool or cloudflare_tunnel__handover_exists
+
+- name: Schedule the image refresh
+  ansible.builtin.include_tasks: refresh_timer.yml
+  when: cloudflare_tunnel__refresh | bool
