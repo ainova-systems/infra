@@ -1,0 +1,59 @@
+---
+# portainer: Portainer CE as one Compose container on the rootful daemon, published on a declared address and port,
+# its data in one named volume. A new version is taken only behind a copy of that data, and the copy comes back when
+# the new version does not answer: Portainer's database upgrade is one-way.
+
+# Image pinned by digest: <registry>/<repo>[:<tag>]@sha256:<64 hex>. Required unless portainer_image_tag is set.
+portainer_image: ""
+
+# Image refresh (opt-in): follow a tag instead of a digest pin. A timer pulls the tag inside the refresh window and
+# moves Portainer to the new digest; apply keeps the last digest recorded on the host and pulls the tag only when none
+# is recorded. README "Image refresh".
+# Image followed by tag: <registry>/<repo>:<tag>, no digest. Empty: pinned by portainer_image.
+portainer_image_tag: ""
+# Refresh window: a systemd calendar expression (OnCalendar) of the times a refresh is tried. Required with the tag.
+portainer_refresh_window: ""
+# Seconds a new version (refresh or apply) has to answer its status API before the previous one and its data return.
+portainer_answer_timeout: 180
+# Hours since the last successful refresh run after which check fails.
+portainer_refresh_max_age_hours: 48
+# Root-owned directory of the refresh state: history (every digest taken), checked (last success), rejected.
+portainer_state_dir: /var/lib/portainer-refresh
+
+# Container and Compose project name, lowercase [a-z0-9_-].
+portainer_name: portainer
+
+# Named data volume mounted at /data. A volume that exists without the role's definition is used only with
+# portainer_adopt: true.
+portainer_volume: portainer_data
+
+# true: take over an existing data volume this role did not create, and replace a container of the same name that
+# another tool started, when it mounts that volume at /data. Default false: either stops the run.
+portainer_adopt: false
+
+# Host address and port Portainer's HTTPS port (9443 in the container) is published on. Docker publishes past ufw:
+# give a loopback or private address, never a public one by accident.
+portainer_publish_address: 127.0.0.1
+portainer_publish_port: 9443
+
+# Existing Docker networks the container joins besides its own, so a tunnel route can name it. A bridge network, or an
+# attachable overlay network on a Swarm manager.
+portainer_networks: []
+
+# Extra arguments to the Portainer server (for example --http-disabled). Arguments naming a password or key are
+# refused: give those through Portainer itself.
+portainer_extra_args: []
+
+# The daemon socket Portainer manages.
+portainer_docker_socket: /var/run/docker.sock
+
+# Root-owned directory of the definition (compose.yml).
+portainer_base_dir: /etc/portainer
+
+# Root-owned directory of the data copies taken before every version change, and how many are kept (newest first).
+portainer_backup_dir: /var/lib/portainer-backup
+portainer_backup_keep: 3
+
+# Container log rotation.
+portainer_log_max_size: 10m
+portainer_log_max_file: 3

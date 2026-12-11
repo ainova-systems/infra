@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `portainer` role: Portainer CE on a Docker host, standalone or a one-node Swarm, published on a declared address and port and pinned by digest or following a tag inside a nightly window. Its data is copied before every version change and restored with the previous version when the new one does not answer its status API; an existing container and data volume move over with `portainer_adopt: true`. Hosts that do not list the role are unchanged.
+- `cloudflare_tunnel` role: the Cloudflare tunnel connector of a remotely managed tunnel on declared Docker networks, its token a declared host secret that reaches the connector only as a root-only file. A new version, pinned or from a followed tag, starts next to the running connector, which stops only once the new one is ready; `check` fails when the connector is not ready. Hosts that do not list the role are unchanged.
+
 ## [0.5.11] - 2026-12-10
 
 ### Added

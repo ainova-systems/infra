@@ -1,0 +1,11 @@
+# Managed by the cloudflare_tunnel role; changes here are overwritten.
+# Fires only inside the refresh window; a missed firing is not caught up outside it (no Persistent=).
+[Unit]
+Description=Image refresh window of tunnel connector {{ cloudflare_tunnel_name }}
+
+[Timer]
+OnCalendar={{ cloudflare_tunnel_refresh_window }}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

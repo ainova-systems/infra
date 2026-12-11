@@ -1,7 +1,7 @@
 # ainova.infra
 
 Generic, provider-neutral Ansible roles for the hosts an AI-first team runs: baseline and hardening, container
-engine, self-hosted CI runners, Compose and Swarm hosts, developer and coding-agent workstations, channel-updated
+engine, self-hosted CI runners, Compose and Swarm hosts, Portainer and a Cloudflare tunnel connector, developer and coding-agent workstations, channel-updated
 coding-agent CLIs, host telemetry over OpenTelemetry, and a read-only health floor. Shipped as the collection
 `ainova.infra`.
 
@@ -23,6 +23,8 @@ are the [infra packs](../packs/README.md) in this repository.
 | `github_actions_runner` | Self-hosted runners as Compose containers on the rootful daemon or one account's rootless daemon, with labels and CPU/memory limits changed in place; registers only when unregistered, token supplied at run time and never stored; adopts registered volumes; deregisters on `state: absent` | `github_actions_runner_daemon`, `github_actions_runner_scope_url`, `github_actions_runner_image`, `github_actions_runner_instances` |
 | `compose_host` | Host ready for pipeline-driven Compose stacks: unprivileged deploy account, stack directories, private env-file location | `compose_host_deploy_user`, `compose_host_stack_dirs` |
 | `swarm_node` | Initialize or join a Swarm as manager or worker; cluster ports open to listed peers only | `swarm_node_role`, `swarm_node_peers`, `swarm_node_advertise_addr` |
+| `portainer` | Portainer CE as a Compose container on a declared address and port, pinned by digest or following a tag in a nightly window; its data copied before every version change and restored when the new version does not answer; adopts an existing container and volume | `portainer_image`, `portainer_image_tag`, `portainer_publish_address`, `portainer_volume` |
+| `cloudflare_tunnel` | The Cloudflare tunnel connector of one remotely managed tunnel as a Compose container on declared networks, its token a declared secret in a root-only file; a new version starts next to the running one, which stops only once the new one is ready | `cloudflare_tunnel_image`, `cloudflare_tunnel_image_tag`, `cloudflare_tunnel_networks`, `cloudflare_tunnel_token_env` |
 | `host_health` | Check-only: uptime, memory, disk, failed units, container engine up, optional backup freshness under an S3-compatible prefix | `host_health_min_free_disk_pct`, `host_health_min_free_mem_pct`, `host_health_backup` |
 | `role_checks` | Runs each listed role's read-only check and reports every failed control in one run | `role_checks_roles`, `role_checks_only` |
 | `dev_workstation` | Per coding account: workspace, SSH login keys, Git identity, pinned toolchain and tools, forge CLI with a scope-token wrapper, Intelligence CLI with a pinned or channel update timer, per-scope Git credentials for any HTTPS forge | `dev_workstation_accounts`, `dev_workstation_extra_packages`, `dev_workstation_npm_tools` |

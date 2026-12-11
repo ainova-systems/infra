@@ -1,0 +1,37 @@
+---
+# Apply only, after the probe and before the first change: the container name belongs to this role (or is adopted
+# deliberately), every declared network can be joined, and a token is given or already on the host.
+
+- name: Assert the container name is owned by this role
+  ansible.builtin.assert:
+    that:
+      - not cloudflare_tunnel__foreign or cloudflare_tunnel_adopt
+    fail_msg: >-
+      container {{ cloudflare_tunnel_name }} was not created by the cloudflare_tunnel role. Nothing was changed. Set
+      cloudflare_tunnel_adopt: true to replace it deliberately; it stops only once the role's connector is ready.
+    quiet: true
+
+- name: Assert the declared networks can be joined
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel__network_problems | length == 0
+    fail_msg: >-
+      {{ cloudflare_tunnel__network_problems | map('regex_replace', '^', 'network ') | join('; ') }}. Nothing was changed. A plain container joins an
+      existing bridge network, or an overlay network created with --attachable on the Swarm manager.
+    quiet: true
+
+# Only whether a token was given leaves this task; the token itself stays in the lookup.
+- name: Read whether the tunnel token is given
+  ansible.builtin.set_fact:
+    cloudflare_tunnel__token_given: "{{ cloudflare_tunnel__token | length > 0 }}"
+  no_log: true
+
+- name: Assert a tunnel token is given or already stored
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel__token_given | bool or cloudflare_tunnel__token_stat.stat.exists
+    fail_msg: >-
+      No tunnel token: {{ cloudflare_tunnel_token_env }} is empty and {{ cloudflare_tunnel__token_file }} does not exist.
+      Declare {{ cloudflare_tunnel_token_env }} as a secret of the host in infra.yaml (hosts.<id>.secrets) and give the
+      token of the remotely managed tunnel when the run asks for it. Nothing was changed.
+    quiet: true

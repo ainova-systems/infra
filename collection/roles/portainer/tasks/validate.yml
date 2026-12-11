@@ -1,0 +1,118 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system and architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['26.04', '24.04']
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: portainer supports Ubuntu 26.04 and 24.04 on x86_64 with systemd only.
+    quiet: true
+
+- name: Assert the image, names and paths
+  ansible.builtin.assert:
+    that:
+      - portainer_image is string
+      - portainer_image_tag is string
+      - >-
+        (portainer_image == '' and portainer_image_tag is match(portainer__tag_pattern))
+        or (portainer_image_tag == '' and portainer_image is match(portainer__image_pattern))
+      - portainer_refresh_window is string
+      - >-
+        not (portainer__refresh | bool)
+        or portainer_refresh_window is match(portainer__window_pattern)
+      - portainer_answer_timeout is integer and portainer_answer_timeout >= 30
+      - portainer_refresh_max_age_hours is integer and portainer_refresh_max_age_hours >= 24
+      - portainer_name is string and portainer_name is match(portainer__name_pattern)
+      - portainer_volume is string and portainer_volume is match(portainer__volume_pattern)
+      - portainer_adopt is boolean
+      - portainer_publish_address is string
+      - portainer_publish_address is match(portainer__ipv4_pattern)
+      - portainer_publish_port is integer and portainer_publish_port >= 1 and portainer_publish_port <= 65535
+      - portainer_networks is sequence and portainer_networks is not string
+      - portainer_networks | select('string') | select('match', portainer__network_pattern) | list | length == portainer_networks | length
+      - portainer_networks | unique | length == portainer_networks | length
+      - portainer_networks | intersect(['bridge', 'host', 'none', 'default']) | length == 0
+      - portainer_extra_args is sequence and portainer_extra_args is not string
+      - portainer_extra_args | select('string') | list | length == portainer_extra_args | length
+      - portainer_extra_args | select('search', portainer__secret_arg_pattern) | list | length == 0
+      - portainer_docker_socket is match('^/[^ ]+$')
+      - portainer_base_dir is match('^/[^ %]+$') and portainer_base_dir != '/'
+      - portainer_state_dir is match('^/[^ %]+$') and portainer_state_dir != '/'
+      - portainer_backup_dir is match('^/[^ %]+$') and portainer_backup_dir != '/'
+      - portainer_backup_keep is integer and portainer_backup_keep >= 1
+      - portainer_log_max_file is integer and portainer_log_max_file >= 1
+      - portainer_log_max_size is string and portainer_log_max_size is match('^[0-9]+[kmg]$')
+    fail_msg: >-
+      Set exactly one of portainer_image (pinned by @sha256 digest) and portainer_image_tag (<registry>/<repo>:<tag>,
+      with portainer_refresh_window a systemd calendar expression); portainer_answer_timeout at least 30 seconds,
+      portainer_refresh_max_age_hours at least 24; portainer_name lowercase [a-z0-9_-]; portainer_publish_address an
+      IPv4 address and portainer_publish_port a port; portainer_networks existing network names (not bridge, host,
+      none or default); portainer_extra_args strings naming no password, secret, token or key; absolute paths without
+      spaces or %; portainer_backup_keep at least 1.
+    quiet: true
+
+- name: Read the refresh window as systemd parses it
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, --, "{{ portainer_refresh_window }}"]
+  register: portainer__window
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: portainer__refresh | bool
+
+- name: Assert the refresh window is a calendar expression
+  ansible.builtin.assert:
+    that:
+      - portainer__window.rc == 0
+    fail_msg: >-
+      systemd does not accept portainer_refresh_window '{{ portainer_refresh_window }}': give an OnCalendar expression
+      such as *-*-* 02..04:00/10:00.
+    quiet: true
+  when: portainer__refresh | bool
+
+- name: Read the Docker daemon
+  ansible.builtin.command:
+    argv: [docker, info, --format, json]
+  register: portainer__docker_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the Compose plugin version
+  ansible.builtin.command:
+    argv: [docker, compose, version, --short]
+  register: portainer__compose_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the Docker socket
+  ansible.builtin.stat:
+    path: "{{ portainer_docker_socket }}"
+  register: portainer__socket
+
+- name: Assert a rootful daemon with Compose v2 behind a root-owned socket
+  ansible.builtin.assert:
+    that:
+      - portainer__docker_info.rc == 0
+      - (portainer__docker_info.stdout | from_json).ServerVersion is defined
+      - >-
+        (portainer__docker_info.stdout | from_json).SecurityOptions | default([])
+        | select('search', 'rootless') | list | length == 0
+      - >-
+        (portainer__docker_info.stdout | from_json).Swarm.LocalNodeState | default('inactive') == 'inactive'
+        or ((portainer__docker_info.stdout | from_json).Swarm.ControlAvailable | default(false)
+            and (portainer__docker_info.stdout | from_json).Swarm.Managers | default(0) == 1
+            and (portainer__docker_info.stdout | from_json).Swarm.Nodes | default(0) == 1)
+      - portainer__compose_version.rc == 0
+      - portainer__compose_version.stdout is version('2.18.0', '>=')
+      - portainer__socket.stat.exists
+      - portainer__socket.stat.issock
+      - portainer__socket.stat.uid == 0
+    fail_msg: >-
+      portainer needs a running rootful Docker daemon (apply container_engine with mode rootful first), standalone or
+      the single manager of a one-node Swarm, Compose >= 2.18 and a root-owned socket at {{ portainer_docker_socket }}.
+    quiet: true

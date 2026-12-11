@@ -2324,3 +2324,615 @@
             path: "{{ local_probes_token_dir.path }}"
             state: absent
           when: local_probes_token_dir.path is defined
+
+- name: Exercise the portainer derived values, definition and update script
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/portainer/defaults/main.yml
+    - ../roles/portainer/vars/main.yml
+  vars:
+    local_probes_template: "{{ playbook_dir }}/../roles/portainer/templates/compose.yml.j2"
+    # Stand-ins for the Docker client and curl the update script calls: one container, answering from files under
+    # $LOCAL_PROBES_FAKE. An image listed in broken never answers and damages the data on start.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      echo "$*" >> "$f/calls"
+      case "$1 $2" in
+        "container inspect")
+          [ -e "$f/exists" ] || exit 1
+          case "$4" in
+            *Config.Image*) cat "$f/image" ;;
+            *managed-by*) cat "$f/managed" ;;
+            *Running*) cat "$f/running" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        "container stop") echo false > "$f/running" ;;
+        "container start") echo true > "$f/running" ;;
+        "container rm") rm -f "$f/exists"; echo removed > "$f/foreign-removed" ;;
+        "volume inspect") echo "$f/data" ;;
+        "image inspect") cat "$f/repo-digests" ;;
+        "image tag") echo "$3 $4" >> "$f/tagged" ;;
+        "image rm") echo "$3" >> "$f/removed" ;;
+        pull*) [ ! -e "$f/pull-fails" ] ;;
+        compose*)
+          echo "$PORTAINER_IMAGE" > "$f/image"; echo true > "$f/running"; echo portainer > "$f/managed"; touch "$f/exists"
+          if grep -qxF "$PORTAINER_IMAGE" "$f/broken" 2>/dev/null; then echo damaged > "$f/data/db"; fi ;;
+        *) exit 2 ;;
+      esac
+    local_probes_fake_curl: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      if [ "$(cat "$f/running")" = true ] && ! grep -qxF "$(cat "$f/image")" "$f/broken" 2>/dev/null; then
+        echo '{"Version":"2.0.0"}'
+      else
+        exit 7
+      fi
+    # One line per case: exit code, the image the container ends on, the last history entry, whether the run counted
+    # as a success, the rejected digests, the data after the run, the number of copies and whether a foreign container
+    # was removed. Arguments: <label> <mode> <image or tag> <running image> <managed by> <tag's digests>
+    # <recorded image or -> <idle|pull-fails|broken=<image>|rejected=<digest>>.
+    local_probes_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      f="$LOCAL_PROBES_FAKE"
+      state="$work/state"
+      run() {
+        rm -rf "$f" "$state" "$work/backups"
+        mkdir -p "$f/data" "$state"
+        echo v1 > "$f/data/db"
+        touch "$f/exists"
+        echo true > "$f/running"
+        echo "$4" > "$f/image"
+        echo "$5" > "$f/managed"
+        echo "$6" > "$f/repo-digests"
+        if [ "$7" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $3 $7 first-apply" > "$state/history"; fi
+        case "$8" in
+          pull-fails) touch "$f/pull-fails" ;;
+          broken=*) echo "${8#broken=}" > "$f/broken" ;;
+          rejected=*) echo "${8#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        if [ "$2" = refresh ]; then
+          bash "$script" portainer "$work/definition" portainer_data "$work/backups" 3 0 https://127.0.0.1:9443/api/system/status \
+            refresh "$3" "$state" > "$work/out" 2>&1 || rc=$?
+        else
+          bash "$script" portainer "$work/definition" portainer_data "$work/backups" 3 0 https://127.0.0.1:9443/api/system/status \
+            switch "$3" > "$work/out" 2>&1 || rc=$?
+        fi
+        echo "case $1 rc=$rc image=$(cat "$f/image")" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "checked=$(if [ -s "$state/checked" ]; then echo yes; else echo no; fi)" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)" \
+          "data=$(cat "$f/data/db") copies=$(find "$work/backups" -name '*.tar' 2>/dev/null | wc -l)" \
+          "foreign-removed=$(if [ -e "$f/foreign-removed" ]; then echo yes; else echo no; fi)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=registry.example/portainer
+      t=$r:lts
+      run current refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run rolled-back refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run rejected refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run pull-fails refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run unrecorded refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" - idle
+      run adopted switch "$r@sha256:bbb" "$r:2.0.0" "" - - idle
+      run adopted-broken switch "$r@sha256:bbb" "$r:2.0.0" "" - - "broken=$r@sha256:bbb"
+    local_probes_r: registry.example/portainer
+    local_probes_expected:
+      - >-
+        case current rc=0 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=yes
+        rejected= data=v1 copies=0 foreign-removed=no
+      - >-
+        case refreshed rc=0 image={{ local_probes_r }}@sha256:bbb last={{ local_probes_r }}@sha256:bbb,refreshed checked=yes
+        rejected= data=v1 copies=1 foreign-removed=no
+      - >-
+        case rolled-back rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,rolled-back checked=no
+        rejected={{ local_probes_r }}@sha256:bbb data=v1 copies=1 foreign-removed=no
+      - >-
+        case rejected rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=no
+        rejected={{ local_probes_r }}@sha256:bbb data=v1 copies=0 foreign-removed=no
+      - >-
+        case pull-fails rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=no
+        rejected= data=v1 copies=0 foreign-removed=no
+      - case unrecorded rc=1 image={{ local_probes_r }}@sha256:aaa last= checked=no rejected= data=v1 copies=0 foreign-removed=no
+      - >-
+        case adopted rc=0 image={{ local_probes_r }}@sha256:bbb last= checked=no rejected= data=v1 copies=1
+        foreign-removed=yes
+      - >-
+        case adopted-broken rc=1 image={{ local_probes_r }}:previous-portainer last= checked=no rejected= data=v1 copies=1
+        foreign-removed=yes
+  tasks:
+    - name: Set the portainer fixtures
+      ansible.builtin.set_fact:
+        portainer_image: registry.example/portainer:2.0.0@sha256:{{ 'a' * 64 }}
+
+    - name: Assert the definition reads its image from the environment and keeps its identity across images
+      vars:
+        portainer__identity: fixture
+        local_probes_pinned: "{{ lookup('ansible.builtin.template', local_probes_template) }}"
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template, template_vars={'portainer__identity_render': true}) }}
+        local_probes_masked_other_pin: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer__identity_render': true,
+                                   'portainer_image': 'registry.example/portainer@sha256:' ~ 'b' * 64}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer__identity_render': true, 'portainer_image': '',
+                                   'portainer_image_tag': 'registry.example/portainer:lts'}) }}
+        local_probes_networked: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer_networks': ['apps'], 'portainer_extra_args': ['--http-disabled', '--x=$y'],
+                                   'portainer_publish_address': '0.0.0.0', 'portainer_publish_port': 443}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_pinned == local_probes_masked_other_pin
+          - local_probes_masked_pinned != local_probes_masked_following
+          - local_probes_masked_pinned is not search('sha256|infra.identity')
+          - >-
+            local_probes_pinned is search('(?m)^    image: "[$][{]PORTAINER_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^      infra.identity: "fixture"$')
+          - local_probes_pinned is search('(?m)^      - "127.0.0.1:9443:9443"$')
+          - local_probes_pinned is search('(?m)^      - "portainer-data:/data"$')
+          - >-
+            local_probes_pinned is search('(?m)^    name: portainer_data\n    external: true$')
+          - local_probes_pinned is not search('(?m)^    networks:|command:')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "registry.example/portainer:lts"$')
+          - local_probes_networked is search('(?m)^    networks:\n      - default\n      - apps$')
+          - >-
+            local_probes_networked is search('(?m)^  apps:\n    name: apps\n    external: true$')
+          - >-
+            local_probes_networked is search('(?m)^    command: \["--http-disabled", "--x=[$][$]y"\]$')
+          - local_probes_networked is search('(?m)^      - "0.0.0.0:443:9443"$')
+        fail_msg: "{{ local_probes_networked }}"
+
+    - name: Assert the status API is reached on loopback for a wildcard publish, else on the published address
+      vars:
+        portainer_publish_address: "{{ item.address }}"
+      ansible.builtin.assert:
+        that:
+          - portainer__status_url == item.url
+          - portainer_publish_address is match(portainer__ipv4_pattern)
+      loop:
+        - {address: 0.0.0.0, url: "https://127.0.0.1:9443/api/system/status"}
+        - {address: 10.0.0.5, url: "https://10.0.0.5:9443/api/system/status"}
+
+    - name: Assert addresses, arguments and names the inputs refuse
+      ansible.builtin.assert:
+        that:
+          - "'256.0.0.1' is not match(portainer__ipv4_pattern)"
+          - "'localhost' is not match(portainer__ipv4_pattern)"
+          - "'--admin-password=x' is search(portainer__secret_arg_pattern)"
+          - "'--http-disabled' is not search(portainer__secret_arg_pattern)"
+          - "'Portainer' is not match(portainer__name_pattern)"
+          - "'portainer.1' is not match(portainer__name_pattern)"
+          - "'registry.example/portainer:lts' is match(portainer__tag_pattern)"
+          - "('registry.example/portainer:lts@sha256:' ~ 'a' * 64) is not match(portainer__tag_pattern)"
+
+    - name: Assert the declared networks are read as missing, of another driver, or not attachable
+      vars:
+        portainer__network_info:
+          results:
+            - {item: apps, rc: 0, stdout: '[{"Driver": "bridge"}]'}
+            - {item: gone, rc: 1, stdout: ''}
+            - {item: mesh, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": true}]'}
+            - {item: closed, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": false}]'}
+            - {item: lan, rc: 0, stdout: '[{"Driver": "macvlan"}]'}
+      ansible.builtin.assert:
+        that:
+          - >-
+            portainer__network_problems == ['gone does not exist', 'closed is an overlay network that is not attachable',
+                                            'lan has driver macvlan, not bridge or overlay']
+        fail_msg: "{{ portainer__network_problems }}"
+
+    - name: Assert the recorded digest, a first pull and the container comparison of a following host
+      vars:
+        portainer_image: ""
+        portainer_image_tag: registry.example/portainer:lts
+        portainer__refresh_history:
+          rc: 0
+          stdout_lines:
+            - "1700000000 2023-11-14T22:13:20Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'a' * 64 }} first-apply"
+            - "1700086400 2023-11-15T22:13:20Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'b' * 64 }} rolled-back"
+            - "1700090000 2023-11-15T23:13:20Z registry.example/portainer:sts registry.example/portainer@sha256:{{ 'c' * 64 }} refreshed"
+            - "1700090001 2023-11-15T23:13:21Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'e' * 64 }} rollback-not-answering"
+        portainer__container_info: {rc: 0, stdout: "{{ [{'Config': {'Image': 'registry.example/portainer@sha256:' ~ 'e' * 64}}] | to_json }}"}
+      ansible.builtin.assert:
+        that:
+          - portainer__history | length == 3
+          - portainer__recorded == 'registry.example/portainer@sha256:' ~ 'e' * 64
+          - portainer__image_ref == portainer__recorded
+          - portainer__image_current | bool
+          - portainer__refresh_down | bool
+        fail_msg: "history read as {{ portainer__history }}"
+
+    - name: Assert a first apply takes the pulled digest of the tag's own repository
+      vars:
+        portainer_image: ""
+        portainer_image_tag: docker.io/portainer/portainer-ce:lts
+        portainer__refresh_history: {rc: 1, stdout_lines: []}
+        portainer__refresh_pulled:
+          rc: 0
+          stdout: >-
+            {{ [{'RepoDigests': ['registry.example/portainer-ce@sha256:' ~ 'c' * 64, 'portainer/portainer-ce@sha256:' ~ 'd' * 64]}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - portainer__recorded == ''
+          - portainer__pulled == 'docker.io/portainer/portainer-ce@sha256:' ~ 'd' * 64
+          - portainer__image_ref == portainer__pulled
+
+    - name: Assert the refresh units
+      vars:
+        portainer_image: ""
+        portainer_image_tag: registry.example/portainer:lts
+        portainer_refresh_window: "*-*-* 02..04:00/10:00"
+        local_probes_service: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/portainer/templates/refresh.service.j2') }}"
+        local_probes_timer: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/portainer/templates/refresh.timer.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_service is search('(?m)^ExecStart=/usr/local/libexec/portainer-update portainer /etc/portainer
+            portainer_data /var/lib/portainer-backup 3 180 https://127.0.0.1:9443/api/system/status refresh
+            registry.example/portainer:lts /var/lib/portainer-refresh$')
+          - local_probes_service is search('(?m)^After=network-online.target docker.service$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_service }}"
+
+    - name: Run the update script against stand-in Docker and curl clients
+      block:
+        - name: Create a scratch directory for the update script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .portainer-update
+          register: local_probes_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in clients
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir.path }}/bin/{{ item.name }}"
+            mode: "0755"
+            content: "{{ item.content }}"
+          loop:
+            - {name: docker, content: "{{ local_probes_fake_docker }}"}
+            - {name: curl, content: "{{ local_probes_fake_curl }}"}
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Run the update script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/portainer/files/portainer-update.sh"
+              - "{{ local_probes_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_update
+          changed_when: false
+
+        - name: Assert each case of the update script
+          ansible.builtin.assert:
+            that:
+              - local_probes_update.stdout_lines | select('match', '^case ') | list == local_probes_expected
+            fail_msg: "{{ local_probes_update.stdout_lines }}"
+      always:
+        - name: Remove the update script scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}"
+            state: absent
+          when: local_probes_dir.path is defined
+
+- name: Exercise the cloudflare_tunnel derived values, definition and update script
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/cloudflare_tunnel/defaults/main.yml
+    - ../roles/cloudflare_tunnel/vars/main.yml
+  vars:
+    local_probes_template: "{{ playbook_dir }}/../roles/cloudflare_tunnel/templates/compose.yml.j2"
+    # Stand-ins for the Docker client and curl the update script calls: containers under $LOCAL_PROBES_FAKE/c/<name>,
+    # every start, stop and removal logged in order to $LOCAL_PROBES_FAKE/events. A container's address is its name, so
+    # curl knows whose /ready it reads; an image listed in broken never answers 200.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      case "$1 $2" in
+        "container inspect")
+          c="$f/c/${*: -1}"
+          [ -d "$c" ] || exit 1
+          case "$4" in
+            *Config.Image*) cat "$c/image" ;;
+            *managed-by*) cat "$c/managed" ;;
+            *Running*) echo true ;;
+            *Networks*) echo "${*: -1}" ;;
+            *.Id*) cat "$c/id" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        "container rm") echo "remove ${*: -1}" >> "$f/events"; rm -rf "$f/c/${*: -1}" ;;
+        "image inspect") cat "$f/repo-digests" ;;
+        "image tag" | "image rm") ;;
+        pull*) [ ! -e "$f/pull-fails" ] ;;
+        compose*)
+          project="$CLOUDFLARE_TUNNEL_CONTAINER"
+          case " $* " in
+            *" down "*)
+              if [ -d "$f/c/$project" ]; then echo "remove $project" >> "$f/events"; rm -rf "$f/c/$project"; fi ;;
+            *)
+              if [ -d "$f/c/$project" ]; then echo "stop $project" >> "$f/events"; fi
+              mkdir -p "$f/c/$project"
+              echo "$CLOUDFLARE_TUNNEL_IMAGE" > "$f/c/$project/image"
+              echo cloudflare_tunnel > "$f/c/$project/managed"
+              date +%s%N > "$f/c/$project/id"
+              echo "start $project $CLOUDFLARE_TUNNEL_IMAGE" >> "$f/events" ;;
+          esac ;;
+        *) exit 2 ;;
+      esac
+    local_probes_fake_curl: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      url="${*: -1}"
+      host="${url#http://}"
+      host="${host%%:*}"
+      if [ -d "$f/c/$host" ] && ! grep -qxF "$(cat "$f/c/$host/image")" "$f/broken" 2>/dev/null; then echo 200; else echo 503; fi
+    # One line per case: exit code, the image the connector ends on, the last history entry, the rejected digests and
+    # the containers' starts, stops and removals in order. Arguments: <label> <mode> <image or tag> <running image or ->
+    # <managed by> <tag's digests> <recorded image or -> <idle|pull-fails|broken=<image>|rejected=<digest>>.
+    local_probes_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      f="$LOCAL_PROBES_FAKE"
+      state="$work/state"
+      run() {
+        rm -rf "$f" "$state"
+        mkdir -p "$f/c" "$state"
+        if [ "$4" != - ]; then
+          mkdir -p "$f/c/cloudflared"
+          echo "$4" > "$f/c/cloudflared/image"
+          echo "$5" > "$f/c/cloudflared/managed"
+          echo 1 > "$f/c/cloudflared/id"
+        fi
+        echo "$6" > "$f/repo-digests"
+        if [ "$7" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $3 $7 first-apply" > "$state/history"; fi
+        case "$8" in
+          pull-fails) touch "$f/pull-fails" ;;
+          broken=*) echo "${8#broken=}" > "$f/broken" ;;
+          rejected=*) echo "${8#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        if [ "$2" = refresh ]; then
+          bash "$script" cloudflared "$work/definition" 2000 0 refresh "$3" "$state" > "$work/out" 2>&1 || rc=$?
+        else
+          bash "$script" cloudflared "$work/definition" 2000 0 switch "$3" > "$work/out" 2>&1 || rc=$?
+        fi
+        echo "case $1 rc=$rc image=$(cat "$f/c/cloudflared/image" 2>/dev/null)" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)" \
+          "events=$(sed 's/ registry.example.connector@sha256:/@/' "$f/events" 2>/dev/null | paste -sd , -)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=registry.example/connector
+      t=$r:stable
+      run current refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run not-ready refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run rejected refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run pull-fails refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run adopted switch "$r@sha256:bbb" "$r:2026.1.0" "" - - idle
+      run fresh switch "$r@sha256:bbb" - - - - idle
+    local_probes_r: registry.example/connector
+    local_probes_expected:
+      - >-
+        case current rc=0 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply rejected=
+        events=
+      - >-
+        case refreshed rc=0 image={{ local_probes_r }}@sha256:bbb last={{ local_probes_r }}@sha256:bbb,refreshed rejected=
+        events=start cloudflared-handover@bbb,stop cloudflared,start cloudflared@bbb,remove cloudflared-handover
+      - >-
+        case not-ready rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply
+        rejected={{ local_probes_r }}@sha256:bbb events=start cloudflared-handover@bbb,remove cloudflared-handover
+      - >-
+        case rejected rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply
+        rejected={{ local_probes_r }}@sha256:bbb events=
+      - >-
+        case pull-fails rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply rejected=
+        events=
+      - >-
+        case adopted rc=0 image={{ local_probes_r }}@sha256:bbb last= rejected=
+        events=start cloudflared-handover@bbb,remove cloudflared,start cloudflared@bbb,remove cloudflared-handover
+      - case fresh rc=0 image={{ local_probes_r }}@sha256:bbb last= rejected= events=start cloudflared@bbb
+  tasks:
+    - name: Set the cloudflare_tunnel fixtures
+      ansible.builtin.set_fact:
+        cloudflare_tunnel_image: registry.example/connector:2026.1.0@sha256:{{ 'a' * 64 }}
+
+    - name: Assert the definition passes the token as a mounted file only and keeps its identity across images
+      vars:
+        cloudflare_tunnel__identity: fixture
+        local_probes_pinned: "{{ lookup('ansible.builtin.template', local_probes_template) }}"
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template, template_vars={'cloudflare_tunnel__identity_render': true}) }}
+        local_probes_masked_other_pin: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel__identity_render': true,
+                                   'cloudflare_tunnel_image': 'registry.example/connector@sha256:' ~ 'b' * 64}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel__identity_render': true, 'cloudflare_tunnel_image': '',
+                                   'cloudflare_tunnel_image_tag': 'registry.example/connector:stable'}) }}
+        local_probes_networked: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel_networks': ['apps', 'mesh'],
+                                   'cloudflare_tunnel_extra_args': ['--protocol', 'http2']}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_pinned == local_probes_masked_other_pin
+          - local_probes_masked_pinned != local_probes_masked_following
+          - local_probes_masked_pinned is not search('sha256|infra.identity')
+          - >-
+            local_probes_pinned is search('(?m)^    image: "[$][{]CLOUDFLARE_TUNNEL_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^    container_name: "[$][{]CLOUDFLARE_TUNNEL_CONTAINER:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^    command: \["tunnel", "--metrics", "0.0.0.0:2000", "run", "--token-file",
+            "/etc/cloudflared/token"\]$')
+          - local_probes_pinned is search('(?m)^      - "/etc/cloudflare-tunnel/token:/etc/cloudflared/token:ro"$')
+          - >-
+            local_probes_pinned is search('(?m)^    user: "0:0"\n    read_only: true\n    cap_drop: \[ALL\]$')
+          - local_probes_pinned is search('(?m)^    networks:\n      - default\n    labels:$')
+          - local_probes_pinned is not search('(?im)environment|TUNNEL_TOKEN|ports:')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "registry.example/connector:stable"$')
+          - >-
+            local_probes_networked is search('(?m)^    command: \["tunnel", "--metrics", "0.0.0.0:2000", "--protocol", "http2",
+            "run", "--token-file", "/etc/cloudflared/token"\]$')
+          - local_probes_networked is search('(?m)^      - default\n      - apps\n      - mesh$')
+          - >-
+            local_probes_networked is search('(?m)^  mesh:\n    name: mesh\n    external: true$')
+        fail_msg: "{{ local_probes_networked }}"
+
+    - name: Assert the arguments, names and token variables the inputs refuse
+      ansible.builtin.assert:
+        that:
+          - "'--token' is search(cloudflare_tunnel__secret_arg_pattern)"
+          - "'--credentials-file' is search(cloudflare_tunnel__secret_arg_pattern)"
+          - "'--protocol' is not search(cloudflare_tunnel__secret_arg_pattern)"
+          - "('a' * 54) is not match(cloudflare_tunnel__name_pattern)"
+          - "'cloudflared' is match(cloudflare_tunnel__name_pattern)"
+          - cloudflare_tunnel__handover == 'cloudflared-handover'
+
+    - name: Assert the declared networks are read as missing, of another driver, or not attachable
+      vars:
+        cloudflare_tunnel__network_info:
+          results:
+            - {item: apps, rc: 0, stdout: '[{"Driver": "bridge"}]'}
+            - {item: mesh, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": true}]'}
+            - {item: closed, rc: 0, stdout: '[{"Driver": "overlay"}]'}
+            - {item: gone, rc: 1, stdout: ''}
+      ansible.builtin.assert:
+        that:
+          - cloudflare_tunnel__network_problems == ['closed is an overlay network that is not attachable', 'gone does not exist']
+        fail_msg: "{{ cloudflare_tunnel__network_problems }}"
+
+    - name: Assert the connector is reached on its own network, and a running current connector needs no change
+      vars:
+        cloudflare_tunnel__identity: fixture
+        cloudflare_tunnel__container_info:
+          rc: 0
+          stdout: >-
+            {{ [{'Config': {'Image': cloudflare_tunnel_image, 'Labels': {'infra.managed-by': 'cloudflare_tunnel',
+                 'infra.identity': cloudflare_tunnel__identity}},
+                 'State': {'Running': true},
+                 'NetworkSettings': {'Networks': {'apps': {'IPAddress': '172.18.0.3'},
+                                                  'cloudflared_default': {'IPAddress': '172.20.0.2'}}}}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - cloudflare_tunnel__ready_url == 'http://172.20.0.2:2000/ready'
+          - cloudflare_tunnel__current | bool
+
+    - name: Assert a written token makes the connector restart
+      vars:
+        cloudflare_tunnel__identity: fixture
+        cloudflare_tunnel__token_written: {changed: true}
+        cloudflare_tunnel__container_info:
+          rc: 0
+          stdout: >-
+            {{ [{'Config': {'Image': cloudflare_tunnel_image, 'Labels': {'infra.managed-by': 'cloudflare_tunnel',
+                 'infra.identity': cloudflare_tunnel__identity}}, 'State': {'Running': true}}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - not (cloudflare_tunnel__current | bool)
+
+    - name: Assert the refresh units
+      vars:
+        cloudflare_tunnel_image: ""
+        cloudflare_tunnel_image_tag: registry.example/connector:stable
+        cloudflare_tunnel_refresh_window: "*-*-* 02..04:00/10:00"
+        local_probes_service: >-
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/cloudflare_tunnel/templates/refresh.service.j2') }}
+        local_probes_timer: >-
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/cloudflare_tunnel/templates/refresh.timer.j2') }}
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_service is search('(?m)^ExecStart=/usr/local/libexec/cloudflare-tunnel-update cloudflared
+            /etc/cloudflare-tunnel 2000 120 refresh registry.example/connector:stable /var/lib/cloudflare-tunnel$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_service }}"
+
+    - name: Run the update script against stand-in Docker and curl clients
+      block:
+        - name: Create a scratch directory for the update script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .cloudflare-tunnel-update
+          register: local_probes_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in clients
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir.path }}/bin/{{ item.name }}"
+            mode: "0755"
+            content: "{{ item.content }}"
+          loop:
+            - {name: docker, content: "{{ local_probes_fake_docker }}"}
+            - {name: curl, content: "{{ local_probes_fake_curl }}"}
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Create the definition directory, where the script keeps its lock
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/definition"
+            state: directory
+            mode: "0700"
+
+        - name: Run the update script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/cloudflare_tunnel/files/cloudflare-tunnel-update.sh"
+              - "{{ local_probes_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_update
+          changed_when: false
+
+        - name: Assert each case of the update script
+          ansible.builtin.assert:
+            that:
+              - local_probes_update.stdout_lines | select('match', '^case ') | list == local_probes_expected
+            fail_msg: "{{ local_probes_update.stdout_lines }}"
+      always:
+        - name: Remove the update script scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}"
+            state: absent
+          when: local_probes_dir.path is defined

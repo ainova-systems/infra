@@ -1,0 +1,48 @@
+# Managed by the cloudflare_tunnel role; changes here are overwritten.
+# Holds no credential: the connector reads the tunnel token from the root-only file mounted below.
+name: {{ cloudflare_tunnel_name }}
+services:
+  connector:
+{% if cloudflare_tunnel__refresh | bool %}
+    # Follows {{ cloudflare_tunnel_image_tag }}: the role and the image refresh set the recorded digest.
+{% else %}
+    # Pinned: the role sets the declared digest.
+{% endif %}
+    image: "${CLOUDFLARE_TUNNEL_IMAGE:?set by the role or its update script}"
+    # {{ cloudflare_tunnel_name }}, or {{ cloudflare_tunnel__handover }} while a new version starts next to it.
+    container_name: "${CLOUDFLARE_TUNNEL_CONTAINER:?set by the role or its update script}"
+    restart: unless-stopped
+    command: {{ cloudflare_tunnel__command | map('string') | map('replace', '$', '$$') | list | to_json }}
+    # Root inside the container reads the root-only token file; no capability, no privilege gain, no writable root.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - "{{ cloudflare_tunnel__token_file }}:{{ cloudflare_tunnel__token_path }}:ro"
+    networks:
+      - default
+{% for network in cloudflare_tunnel_networks %}
+      - {{ network }}
+{% endfor %}
+    labels:
+      infra.managed-by: cloudflare_tunnel
+{% if cloudflare_tunnel__refresh | bool %}
+      infra.image-tag: "{{ cloudflare_tunnel_image_tag }}"
+{% endif %}
+{% if not (cloudflare_tunnel__identity_render | default(false)) %}
+      infra.identity: "{{ cloudflare_tunnel__identity }}"
+{% endif %}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ cloudflare_tunnel_log_max_size }}"
+        max-file: "{{ cloudflare_tunnel_log_max_file }}"
+{% if cloudflare_tunnel_networks | length > 0 %}
+networks:
+{% for network in cloudflare_tunnel_networks %}
+  {{ network }}:
+    name: {{ network }}
+    external: true
+{% endfor %}
+{% endif %}

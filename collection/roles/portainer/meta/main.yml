@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: portainer
+  namespace: ainova
+  author: Ainova Systems
+  description: Portainer CE as a Compose container on the rootful daemon, pinned or following a tag with a data copy before every version change
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+        - noble
+  galaxy_tags: [docker, portainer, compose]
+# Needs the rootful Docker Engine with the Compose plugin from container_engine first; on a Swarm manager, apply
+# after swarm_node.
+dependencies: []

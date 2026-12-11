@@ -1,0 +1,45 @@
+---
+# Read-only probe shared by apply and check: definition, data volume, container, declared networks and the recorded
+# digests.
+
+- name: Read the definition
+  ansible.builtin.stat:
+    path: "{{ portainer__definition }}"
+  register: portainer__definition_stat
+
+- name: Read the data volume
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, --, "{{ portainer_volume }}"]
+  register: portainer__volume_info
+  changed_when: false
+  # A standalone daemon says "no such volume", a Swarm manager "volume <name> not found".
+  failed_when: >-
+    portainer__volume_info.rc != 0 and 'no such volume' not in (portainer__volume_info.stderr | lower)
+    and 'not found' not in (portainer__volume_info.stderr | lower)
+  check_mode: false
+
+- name: Read the container
+  ansible.builtin.command:
+    argv: [docker, container, inspect, --, "{{ portainer_name }}"]
+  register: portainer__container_info
+  changed_when: false
+  failed_when: portainer__container_info.rc != 0 and 'no such' not in (portainer__container_info.stderr | lower)
+  check_mode: false
+
+- name: Read the declared networks
+  ansible.builtin.command:
+    argv: [docker, network, inspect, --, "{{ item }}"]
+  loop: "{{ portainer_networks }}"
+  register: portainer__network_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the image refresh history
+  ansible.builtin.command:
+    argv: [cat, --, "{{ portainer_state_dir }}/history"]
+  register: portainer__refresh_history
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: portainer__refresh | bool
