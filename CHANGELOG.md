@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-15
+
 ### Added
 
 - `portainer` role: Portainer CE on a Docker host, standalone or a one-node Swarm, published on a declared address and port and pinned by digest or following a tag inside a nightly window. Its data is copied before every version change and restored with the previous version when the new one does not answer its status API; an existing container and data volume move over with `portainer_adopt: true`. Hosts that do not list the role are unchanged.
