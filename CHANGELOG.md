@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.13] - 2026-12-18
+
 ### Added
 
 - `agent_workstation` can install Herdr Core (`hc`) alone or alongside Herdr TUI, preserving running consoles and adopting a matching per-account Core installation.
