@@ -20,7 +20,9 @@
         (item.stat.pw_name == agent_workstation__account.name and
          (not item.stat.islnk or item.stat.lnk_target == item.item.target or
           (item.item.command == 'herdr-core' and
-           item.stat.lnk_target is match('^' ~ (agent_workstation_root | regex_escape) ~ '/tools/herdr_core-[0-9A-Za-z.+-]+/herdr-core$'))))
+           item.stat.lnk_target is match('^' ~ (agent_workstation_root | regex_escape)
+             ~ '/tools/herdr_core-[0-9][0-9A-Za-z.+-]*/'
+             ~ (agent_workstation_tool_sources.herdr_core.executable | regex_escape) ~ '\Z'))))
     fail_msg: "unmanaged file at ~/.local/bin/{{ item.item.command }}"
     quiet: true
   loop: "{{ agent_workstation__account_links.results }}"

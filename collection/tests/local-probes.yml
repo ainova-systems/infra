@@ -1229,6 +1229,66 @@
           register: local_probes_login
           changed_when: false
           failed_when: local_probes_login.rc != item.rc
+
+        - name: Model an archive with a nested Core executable
+          ansible.builtin.set_fact:
+            local_probes_nested_core: "{{ agent_workstation_tool_sources.herdr_core | combine({'executable': 'bin/herdr.core'}) }}"
+
+        - name: Upgrade Core with a custom archive layout
+          vars:
+            agent_workstation_tool_sources:
+              herdr_core: "{{ local_probes_nested_core }}"
+            local_probes_old_core: "{{ agent_workstation_root }}/tools/herdr_core-0.9.0/bin"
+          block:
+            - name: Create the new archive directory
+              ansible.builtin.file:
+                path: "{{ agent_workstation__tools[0].path | dirname }}"
+                state: directory
+                mode: "0700"
+
+            - name: Place the new executable
+              ansible.builtin.copy:
+                content: "{{ local_probes_program }}"
+                dest: "{{ agent_workstation__tools[0].path }}"
+                mode: "0700"
+
+            - name: Point the command at a similar but unrelated executable
+              ansible.builtin.file:
+                src: "{{ local_probes_old_core }}/herdrXcore"
+                dest: "{{ local_probes_bin }}/herdr-core"
+                state: link
+                follow: false
+                force: true
+
+            - name: Require an exact match for the configured path
+              block:
+                - name: Try to replace the unrelated link
+                  ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+                - name: Fail if the unrelated link was replaced
+                  ansible.builtin.fail:
+                    msg: Unexpected success
+              rescue:
+                - name: Require refusal by the link guard
+                  ansible.builtin.assert:
+                    that:
+                      - ansible_failed_task.name is match('^Assert account command paths')
+
+            - name: Point the command at the previous version
+              ansible.builtin.file:
+                src: "{{ local_probes_old_core }}/herdr.core"
+                dest: "{{ local_probes_bin }}/herdr-core"
+                state: link
+                follow: false
+                force: true
+
+            - name: Switch to the new version
+              ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+
+            - name: Require the new target and an unchanged relative alias
+              ansible.builtin.assert:
+                that:
+                  - agent_workstation__linked_commands.results | map(attribute='changed') | list == [true, false]
+                  - agent_workstation__linked_commands.results[0].src == agent_workstation__tools[0].path
       always:
         - name: Remove the scratch account home
           ansible.builtin.file:
