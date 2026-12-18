@@ -22,6 +22,10 @@
 #       - {name: tracker, env_name: TRACKER_TOKEN}
 agent_workstation_accounts: []
 
+# Manage root approval settings and a minimum project documentation limit for every account,
+# independently of CLI installation mode. Disabled leaves Codex configuration untouched.
+agent_workstation_codex_preferences: false
+
 # Tokens for services that are not Git forges (a work tracker, for example), for every account.
 # `agent-auth service <name>` reads one at a hidden prompt and stores it as <env_name>=<token> in
 # ~/.config/service-tokens/<name>.env (0600, directory 0700): an environment file a tool or a user unit

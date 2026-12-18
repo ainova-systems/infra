@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `agent_workstation` can opt all coding accounts into shared Codex approval settings and a minimum project documentation limit, including with externally installed CLIs.
+
 ## [0.5.13] - 2026-12-18
 
 ### Added

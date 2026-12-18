@@ -3202,3 +3202,22 @@
             path: "{{ local_probes_dir.path }}"
             state: absent
           when: local_probes_dir.path is defined
+
+- name: Probe Codex preferences in disposable homes
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Leave preferences disabled by default even for external CLIs
+      ansible.builtin.include_role:
+        name: ainova.infra.agent_workstation
+        tasks_from: codex-preferences
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_accounts: [{name: nonexistent}]
+
+    - name: Exercise the Codex preference probe and writer
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/codex_preferences_test.py"]
+      changed_when: false
+      check_mode: false
