@@ -1,0 +1,42 @@
+---
+- name: Read account command paths of {{ agent_workstation__account.name }}
+  ansible.builtin.stat:
+    path: "{{ agent_workstation__home }}/.local/bin/{{ item.command }}"
+    get_checksum: "{{ item.tool == 'herdr_core' and item.command == 'herdr-core' }}"
+    checksum_algorithm: sha256
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"
+  register: agent_workstation__account_links
+  loop: "{{ agent_workstation__commands | selectattr('link', 'equalto', 'account') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Assert account command paths are managed links for {{ agent_workstation__account.name }}
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or item.stat.islnk or (item.item.command == 'herdr-core' and agent_workstation__adopt_core)
+      - >-
+        item.item.tool != 'herdr_core' or not item.stat.exists or
+        (item.stat.pw_name == agent_workstation__account.name and
+         (not item.stat.islnk or item.stat.lnk_target == item.item.target or
+          (item.item.command == 'herdr-core' and
+           item.stat.lnk_target is match('^' ~ (agent_workstation_root | regex_escape) ~ '/tools/herdr_core-[0-9A-Za-z.+-]+/herdr-core$'))))
+    fail_msg: "unmanaged file at ~/.local/bin/{{ item.item.command }}"
+    quiet: true
+  loop: "{{ agent_workstation__account_links.results }}"
+  loop_control:
+    label: "{{ item.item.command }}"
+
+- name: Link account commands for {{ agent_workstation__account.name }}
+  ansible.builtin.file:
+    src: "{{ item.target }}"
+    dest: "{{ agent_workstation__home }}/.local/bin/{{ item.command }}"
+    state: link
+    force: true
+    follow: false
+  register: agent_workstation__linked_commands
+  loop: "{{ agent_workstation__commands | selectattr('link', 'equalto', 'account') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"

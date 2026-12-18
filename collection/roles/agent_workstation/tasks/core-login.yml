@@ -1,0 +1,37 @@
+---
+- name: Check the Core login environment of {{ agent_workstation__login_name }}
+  ansible.builtin.command:
+    expand_argument_vars: false
+    argv:
+      - /usr/bin/env
+      - -i
+      - HOME={{ agent_workstation__login_home }}
+      - USER={{ agent_workstation__login_name }}
+      - LOGNAME={{ agent_workstation__login_name }}
+      - SHELL={{ agent_workstation__login_shell }}
+      - "{{ agent_workstation__login_shell }}"
+      - -lc
+      # Check the environment exported to child processes, including from a non-Bash login.
+      - >-
+        exec /bin/sh -c {{ agent_workstation__core_login_probe | quote }} sh
+        {{ agent_workstation__login_home | quote }} {{ agent_workstation__login_uid | quote }}
+        {{ 'rootless' if agent_workstation__login_name in container_engine_rootless_accounts | default([])
+           and container_engine_rootless_login_env | default(true) else 'plain' }}
+  # A user startup file can print private values, even on failure.
+  no_log: true
+  register: agent_workstation__login_result
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  become: true
+  become_user: "{{ agent_workstation__login_name }}"
+
+- name: Require the account login to expose both Core commands and its own environment
+  ansible.builtin.assert:
+    that:
+      - agent_workstation__login_result.rc == 0
+      - "'core-login-ok' in agent_workstation__login_result.stdout_lines"
+    fail_msg: >-
+      Check the login profile of {{ agent_workstation__login_name }}. It must export the account's HOME,
+      put ~/.local/bin first on PATH and keep XDG_RUNTIME_DIR and DOCKER_HOST for a configured rootless login.
+    quiet: true

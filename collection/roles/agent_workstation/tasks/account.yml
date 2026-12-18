@@ -22,7 +22,7 @@
     path: "{{ agent_workstation__home }}/{{ item }}"
     get_checksum: false
   register: agent_workstation__dirs
-  loop: "{{ agent_workstation_private_dirs }}"
+  loop: "{{ agent_workstation__private_dirs }}"
 
 - name: Assert private directories are safe for {{ agent_workstation__account.name }}
   ansible.builtin.assert:
@@ -39,40 +39,23 @@
     path: "{{ agent_workstation__home }}/{{ item }}"
     state: directory
     mode: "0700"
-  loop: "{{ agent_workstation_private_dirs }}"
+  loop: "{{ agent_workstation__private_dirs }}"
   become: true
   become_user: "{{ agent_workstation__account.name }}"
 
-- name: Read account command paths of {{ agent_workstation__account.name }}
-  ansible.builtin.stat:
-    path: "{{ agent_workstation__home }}/.local/bin/{{ item.command }}"
-    get_checksum: false
-  register: agent_workstation__account_links
-  loop: "{{ agent_workstation__commands | selectattr('link', 'equalto', 'account') | list }}"
-  loop_control:
-    label: "{{ item.command }}"
+- name: Manage account command links
+  ansible.builtin.import_tasks: account-links.yml
 
-- name: Assert account command paths are managed links for {{ agent_workstation__account.name }}
-  ansible.builtin.assert:
-    that:
-      - not item.stat.exists or item.stat.islnk
-    fail_msg: "unmanaged file at ~/.local/bin/{{ item.item.command }}"
-    quiet: true
-  loop: "{{ agent_workstation__account_links.results }}"
-  loop_control:
-    label: "{{ item.item.command }}"
-
-- name: Link account commands for {{ agent_workstation__account.name }}
-  ansible.builtin.file:
-    src: "{{ item.target }}"
-    dest: "{{ agent_workstation__home }}/.local/bin/{{ item.command }}"
-    state: link
-    force: true
-  loop: "{{ agent_workstation__commands | selectattr('link', 'equalto', 'account') | list }}"
-  loop_control:
-    label: "{{ item.command }}"
-  become: true
-  become_user: "{{ agent_workstation__account.name }}"
+- name: Verify the Core login
+  ansible.builtin.import_tasks: core-login.yml
+  vars:
+    agent_workstation__login_name: "{{ agent_workstation__account.name }}"
+    agent_workstation__login_home: "{{ agent_workstation__home }}"
+    agent_workstation__login_uid: "{{ agent_workstation__uid }}"
+    agent_workstation__login_shell: "{{ ansible_facts.getent_passwd[agent_workstation__account.name][5] }}"
+  when:
+    - "'herdr_core' in agent_workstation_enabled_tools"
+    - not ansible_check_mode
 
 - name: Seed Fresh defaults for {{ agent_workstation__account.name }}
   when:
@@ -183,16 +166,17 @@
         agent_workstation__herdr_status.stdout_lines | default([])
         | select('match', '^' ~ item ~ ': current \(v[0-9]+\)') | list | length == 0
 
+- name: Keep the user manager running without a login for {{ agent_workstation__account.name }}
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ agent_workstation__account.name }}"]
+    creates: /var/lib/systemd/linger/{{ agent_workstation__account.name }}
+  when: agent_workstation__linger
+
 - name: Run Herdr console service for {{ agent_workstation__account.name }}
   when:
     - "'herdr' in agent_workstation_enabled_tools"
     - agent_workstation_herdr_service
   block:
-    - name: Keep the user manager running without a login for {{ agent_workstation__account.name }}
-      ansible.builtin.command:
-        argv: [loginctl, enable-linger, "{{ agent_workstation__account.name }}"]
-        creates: /var/lib/systemd/linger/{{ agent_workstation__account.name }}
-
     - name: Write Herdr user unit for {{ agent_workstation__account.name }}
       ansible.builtin.template:
         src: herdr.service.j2

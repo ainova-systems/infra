@@ -12,6 +12,7 @@ agent_workstation__tools: >-
         'name': name,
         'version': pin.version,
         'sha256': pin.sha256,
+        'executable_sha256': pin.executable_sha256 | default(''),
         'check': pin.version_check | default(pin.version),
         'url': src.url | replace('{version}', pin.version) | replace('{commit}', pin.commit | default('')),
         'strip': src.strip | default(0),
@@ -19,6 +20,32 @@ agent_workstation__tools: >-
         'path': dir ~ '/' ~ src.executable})) -%}
   {%- endfor -%}
   {{ out }}
+
+# Core runs on demand. Only the TUI has a persistent service and an initial config.
+agent_workstation__linger: "{{ agent_workstation_herdr_service or 'herdr_core' in agent_workstation_enabled_tools }}"
+agent_workstation__private_dirs: >-
+  {{ agent_workstation_private_dirs if 'herdr' in agent_workstation_enabled_tools
+     else agent_workstation_private_dirs | reject('in', ['.config/herdr', '.config/systemd', '.config/systemd/user']) | list }}
+
+# Probe the account's real login PATH without starting a Core server or invoking Docker.
+agent_workstation__core_login_probe: |
+  test "$HOME" = "$1" && test "$(id -u)" = "$2" || exit 1
+  for cmd in herdr-core hc; do
+    test "$(command -v "$cmd")" = "$1/.local/bin/$cmd" || exit 1
+  done
+  if test "$3" = rootless; then
+    test "$XDG_RUNTIME_DIR" = "/run/user/$2" && test "$DOCKER_HOST" = "unix:///run/user/$2/docker.sock" || exit 1
+  fi
+  echo core-login-ok
+
+# Adopt only the upstream installer layout. All path assertions run before the first link changes.
+agent_workstation__adopt_core: >-
+  {%- set links = agent_workstation__account_links.results | selectattr('item.tool', 'equalto', 'herdr_core') | list -%}
+  {%- set binary = (links | selectattr('item.command', 'equalto', 'herdr-core') | first).stat -%}
+  {%- set alias = (links | selectattr('item.command', 'equalto', 'hc') | first).stat -%}
+  {{ binary.isreg | default(false) and binary.executable and binary.nlink == 1
+     and binary.checksum is defined and binary.checksum == agent_workstation_tools.herdr_core.executable_sha256 | default('')
+     and alias.islnk | default(false) and alias.lnk_target == 'herdr-core' }}
 
 # One entry per command: the name on PATH, what it resolves to and where it is linked.
 agent_workstation__commands: >-
@@ -32,7 +59,8 @@ agent_workstation__commands: >-
         'wrap': tool.wrap,
         'link': tool.link,
         'executable': tool.path,
-        'target': (agent_workstation_wrapper_dir ~ '/' ~ command) if tool.wrap else tool.path}) -%}
+        'target': 'herdr-core' if tool.name == 'herdr_core' and command == 'hc'
+                  else (agent_workstation_wrapper_dir ~ '/' ~ command) if tool.wrap else tool.path}) -%}
   {%- endfor -%}
   {%- endfor -%}
   {{ out }}
