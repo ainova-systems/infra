@@ -42,7 +42,7 @@ agent_workstation_default_credential_scopes:
 
 # A coding account that is root or can run sudo always stops the run; no variable turns this off.
 
-# Tools installed. Remove a name to skip that tool on a host.
+# Select herdr (TUI), herdr_core (hc), both or neither. Core is opt-in.
 agent_workstation_enabled_tools:
   - claude_code
   - codex
@@ -72,6 +72,12 @@ agent_workstation_tools:
   herdr:
     version: 0.9.3
     sha256: 18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
+  # https://releases.herdr.dev/core/0.1.23/manifest.json, linux-x86_64
+  herdr_core:
+    version: 0.1.23
+    # The uncompressed file inside the archive, also used to recognize an upstream install.
+    executable_sha256: 10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee
+    sha256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
   fresh:
     version: 0.5.2
     sha256: 2dde1d4e7f5956fdbff5c36561525c98cece2422e284937c897ff2eb17c4037d
@@ -124,6 +130,14 @@ agent_workstation_tool_sources:
     format: binary
     executable: herdr
     commands: [herdr]
+    link: account
+    wrap: false
+  herdr_core:
+    url: https://releases.herdr.dev/core/{version}/herdr-core-linux-x86_64.tar.gz
+    format: tar.gz
+    strip: 0
+    executable: herdr-core
+    commands: [herdr-core, hc]
     link: account
     wrap: false
   fresh:
@@ -181,7 +195,7 @@ agent_workstation_private_dirs:
 
 # Herdr persistent console as a per-account systemd user service. Applying never restarts a
 # running console; a changed unit takes effect on the account's next restart of the service.
-agent_workstation_herdr_service: true
+agent_workstation_herdr_service: "{{ 'herdr' in agent_workstation_enabled_tools }}"
 # Start directory for accounts without a workspace.
 agent_workstation_herdr_working_directory: "%h"
 agent_workstation_herdr_path: "%h/.local/bin:%h/.dotnet/tools:/usr/local/bin:/usr/bin:/bin"
@@ -195,7 +209,11 @@ agent_workstation_herdr_environment_files:
   - "{{ dev_workstation_config_dir | default('/etc/dev-workstation') }}/toolchain.env"
 # Runtimes whose Herdr integration is installed. pinned mode: each needs its CLI enabled above; external mode:
 # each needs its CLI on the account's PATH.
-agent_workstation_herdr_integrations: [claude, codex, cursor, opencode]
+agent_workstation_herdr_integrations: >-
+  {{ (agent_workstation__herdr_runtime_tools | dict2items
+      | selectattr('value', 'in', agent_workstation__coding_tools if agent_workstation_coding_cli_mode == 'external'
+                   else agent_workstation_enabled_tools)
+      | map(attribute='key') | list) if 'herdr' in agent_workstation_enabled_tools else [] }}
 # Written only when ~/.config/herdr/config.toml is absent; existing settings are preserved.
 agent_workstation_herdr_config: |
   onboarding = false

@@ -17,7 +17,8 @@
 - name: Read installed executable of {{ agent_workstation__tool.name }}
   ansible.builtin.stat:
     path: "{{ agent_workstation__tool.path }}"
-    get_checksum: false
+    get_checksum: "{{ agent_workstation__tool.executable_sha256 != '' }}"
+    checksum_algorithm: sha256
   register: agent_workstation__installed
 
 - name: Decide whether the installed version is current for {{ agent_workstation__tool.name }}
@@ -27,7 +28,9 @@
          and (agent_workstation__marker_content.content | b64decode | trim) == agent_workstation__tool.sha256
          and agent_workstation__installed.stat.exists
          and agent_workstation__installed.stat.isreg
-         and agent_workstation__installed.stat.executable }}
+         and agent_workstation__installed.stat.executable
+         and (not agent_workstation__tool.executable_sha256
+              or agent_workstation__installed.stat.checksum == agent_workstation__tool.executable_sha256) }}
 
 - name: Assert no partial install of {{ agent_workstation__tool.name }}
   ansible.builtin.stat:
@@ -118,13 +121,16 @@
     - name: Read extracted executable of {{ agent_workstation__tool.name }}
       ansible.builtin.stat:
         path: "{{ agent_workstation__stage.path }}/files/{{ agent_workstation__tool.executable }}"
-        get_checksum: false
+        get_checksum: "{{ agent_workstation__tool.executable_sha256 != '' }}"
+        checksum_algorithm: sha256
       register: agent_workstation__extracted
       failed_when: >-
         not agent_workstation__extracted.stat.exists
         or agent_workstation__extracted.stat.islnk
         or not agent_workstation__extracted.stat.isreg
         or not agent_workstation__extracted.stat.executable
+        or (agent_workstation__tool.executable_sha256 != ''
+            and agent_workstation__extracted.stat.checksum != agent_workstation__tool.executable_sha256)
 
     - name: Probe version as nobody for {{ agent_workstation__tool.name }}
       ansible.builtin.command:

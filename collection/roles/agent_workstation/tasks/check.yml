@@ -12,6 +12,9 @@
     fail_msg: agent_workstation supports Ubuntu 26.04 and 24.04 on x86_64 with at least one account
     quiet: true
 
+- name: Validate tool selection and pins
+  ansible.builtin.import_tasks: validate-tools.yml
+
 - name: Read pinned tool markers
   ansible.builtin.command:
     argv: [cat, "{{ item.dir }}/.sha256"]
@@ -37,7 +40,8 @@
 - name: Read installed tool executables
   ansible.builtin.stat:
     path: "{{ item.path }}"
-    get_checksum: false
+    get_checksum: "{{ item.executable_sha256 != '' }}"
+    checksum_algorithm: sha256
   register: agent_workstation__check_exec
   loop: "{{ agent_workstation__tools }}"
   loop_control:
@@ -48,7 +52,8 @@
     that:
       - item.stat.exists and item.stat.isreg and not item.stat.islnk and item.stat.executable
       - item.stat.pw_name == 'root' and not item.stat.wgrp and not item.stat.woth
-    fail_msg: "{{ item.item.path }} is missing, a link, or writable by others"
+      - item.item.executable_sha256 == '' or item.stat.checksum == item.item.executable_sha256
+    fail_msg: "{{ item.item.path }} is missing, unsafe or differs from its executable digest"
     quiet: true
   loop: "{{ agent_workstation__check_exec.results }}"
   loop_control:

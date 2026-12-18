@@ -34,7 +34,7 @@
     path: "{{ agent_workstation__check_home }}/{{ item }}"
     get_checksum: false
   register: agent_workstation__check_dirs
-  loop: "{{ agent_workstation_private_dirs }}"
+  loop: "{{ agent_workstation__private_dirs }}"
 
 - name: Check private directories of {{ agent_workstation__check_name }}
   ansible.builtin.assert:
@@ -62,6 +62,7 @@
     that:
       - item.stat.islnk | default(false)
       - item.stat.lnk_target == item.item.target
+      - item.item.tool != 'herdr_core' or item.stat.pw_name == agent_workstation__check_name
     fail_msg: "~/.local/bin/{{ item.item.command }} of {{ agent_workstation__check_name }} does not point at {{ item.item.target }}"
     quiet: true
   loop: "{{ agent_workstation__check_links.results }}"
@@ -88,7 +89,9 @@
   failed_when: agent_workstation__check_external.stdout is not match('^/')
   become: true
   become_user: "{{ agent_workstation__check_name }}"
-  when: agent_workstation_coding_cli_mode == 'external'
+  when:
+    - "'herdr' in agent_workstation_enabled_tools"
+    - agent_workstation_coding_cli_mode == 'external'
 
 - name: Run tool version checks as {{ agent_workstation__check_name }}
   ansible.builtin.command:
@@ -104,6 +107,24 @@
     label: "{{ item.command }} {{ item.check }}"
   become: true
   become_user: "{{ agent_workstation__check_name }}"
+
+- name: Check lingering for {{ agent_workstation__check_name }}
+  ansible.builtin.command:
+    argv: [loginctl, show-user, "{{ agent_workstation__check_name }}", --property=Linger, --value]
+  register: agent_workstation__check_linger
+  changed_when: false
+  check_mode: false
+  failed_when: agent_workstation__check_linger.rc != 0 or agent_workstation__check_linger.stdout != 'yes'
+  when: agent_workstation__linger
+
+- name: Verify the Core login
+  ansible.builtin.import_tasks: core-login.yml
+  vars:
+    agent_workstation__login_name: "{{ agent_workstation__check_name }}"
+    agent_workstation__login_home: "{{ agent_workstation__check_home }}"
+    agent_workstation__login_uid: "{{ agent_workstation__check_uid }}"
+    agent_workstation__login_shell: "{{ (agent_workstation__check_entry.stdout | trim).split(':')[6] }}"
+  when: "'herdr_core' in agent_workstation_enabled_tools"
 
 - name: Check Herdr console of {{ agent_workstation__check_name }}
   when: "'herdr' in agent_workstation_enabled_tools"

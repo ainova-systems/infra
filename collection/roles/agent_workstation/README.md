@@ -11,7 +11,8 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 | Item | Where | Notes |
 |---|---|---|
 | Claude Code, Codex, Cursor Agent, OpenCode | `/opt/agent-workstation/tools/<tool>-<version>/` | `pinned` mode only ([Coding-agent CLIs](#coding-agent-clis)); linked per account in `~/.local/bin` through root-owned wrappers that disable self-update |
-| Herdr | same | Linked per account; optional per-account `herdr.service` user unit and agent integrations |
+| Herdr TUI (`herdr`) | same | Linked per account with optional `herdr.service` and integrations |
+| Herdr Core (`herdr_core`) | same | Opt-in per-account `herdr-core` and `hc` links, runs on demand |
 | Fresh, lazygit, VS Code CLI (`code`) | same | Linked in `/usr/local/bin` |
 | Playwright Core | `/opt/agent-workstation/playwright-<version>/` | Lockfile-pinned, `npm ci --ignore-scripts`, root-owned |
 | Chrome | `/opt/google/chrome/` | Existing root-owned Chrome kept; otherwise the Chromium bound to the pinned Playwright |
@@ -44,6 +45,44 @@ Old version directories are kept for running sessions; remove them by hand once 
 | `external` | Another role, such as `coding_agent_updates` (vendor channel on a timer); none of them may be enabled here | Each CLI is resolved on the account's Herdr `PATH` (`agent_workstation_herdr_path`) before its integration is installed, and again by the check |
 
 In `external` mode apply the owning role first; an integration whose CLI does not resolve stops the run.
+
+## Selecting Herdr TUI and Core
+
+Keep the other tools you need in `agent_workstation_enabled_tools`. For example, to add Core to the
+default workstation, set the complete list in host variables.
+
+```yaml
+agent_workstation_enabled_tools: [claude_code, codex, cursor_agent, opencode, herdr, herdr_core, fresh, lazygit, vscode_cli]
+```
+
+| Selection | What the role manages |
+|---|---|
+| `herdr` (default) | TUI, initial configuration, selected integrations and optional user service |
+| `herdr_core` | `~/.local/bin/herdr-core` linked to the pinned executable and `hc` linked to `herdr-core` |
+| Both | Both sets of commands with separate sessions and configuration |
+
+Only the TUI uses the service and integration settings. For Core alone, omit both settings or use
+`agent_workstation_herdr_service: false` and `agent_workstation_herdr_integrations: []`. Explicit requests
+for either TUI feature without `herdr` fail validation. Core enables lingering for the account. The role
+creates no Core unit or TCP listener and never starts a Core server during installation or checks.
+
+Run `infra connect <target> shell`, then `hc ls` as the coding account. Use `hc run --bg --name work bash`
+to start a shell and `hc attach work` to attach. The default `connect` action and `agents` call the TUI.
+The login probe uses the account's configured shell with `-lc` (Ubuntu's Bash by default). Its profile
+must put `~/.local/bin` first on PATH. If a custom `~/.bash_profile` bypasses
+Ubuntu's `~/.profile`, have it source that file or export `PATH="$HOME/.local/bin:$PATH"`. The role leaves
+startup files alone. For rootless Docker, declare the
+account in `container_engine_rootless_accounts` and leave `container_engine_rootless_login_env` enabled.
+Apply and check verify both command paths in a clean account login and, for those rootless logins, the
+account's runtime directory and Docker socket environment. The check verifies links and versions even when
+no Core session is running.
+
+For migration, add `herdr_core` alongside `herdr` and keep the TUI settings unchanged. The role can
+adopt an account-owned, executable, single-link regular file at `~/.local/bin/herdr-core` only when
+its digest matches `executable_sha256` and the account owns the relative `hc -> herdr-core` link.
+It switches the file atomically. An unrelated file or link stops the run. Reapplying leaves the
+running TUI process, sessions and existing configuration in place. Removing a tool from the list
+stops managing it and leaves its links, services and user state intact. Retire old sessions separately.
 
 ## agent-auth
 
@@ -86,8 +125,8 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_coding_cli_mode` | `pinned` | `pinned` or `external` ([Coding-agent CLIs](#coding-agent-clis)) |
 | `agent_workstation_service_tokens` | `[]` | `{name, env_name}` service tokens every account may store; an account's `service_tokens` add to them |
 | `agent_workstation_default_credential_scopes` | `[{name: default, url: https://github.com}]` | Scopes for an account that declares none |
-| `agent_workstation_enabled_tools` | all eight | Subset of `agent_workstation_tools` keys |
-| `agent_workstation_tools` | current pins | Per tool `{version, sha256, version_check?, commit?}` |
+| `agent_workstation_enabled_tools` | original eight, including `herdr` | Subset of `agent_workstation_tools` keys |
+| `agent_workstation_tools` | current pins | Per tool `{version, sha256, executable_sha256?, version_check?, commit?}` |
 | `agent_workstation_tool_sources` | upstream release URLs | Per tool `{url, format, strip, executable, commands, link, wrap}`; `{version}` / `{commit}` placeholders |
 | `agent_workstation_wrapper_env` | self-update off | Environment exported by wrappers |
 | `agent_workstation_root` | `/opt/agent-workstation` | Install root |
@@ -96,12 +135,12 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_share_dir` | `/usr/local/share/agent-workstation` | Browser smoke test and guide |
 | `agent_workstation_config_dir` | `/etc/agent-workstation` | Scope list |
 | `agent_workstation_private_dirs` | tool config dirs | Created 0700 in each home |
-| `agent_workstation_herdr_service` | `true` | Run `herdr server` as a user service (enables lingering) |
+| `agent_workstation_herdr_service` | enabled with `herdr` | Run `herdr server` as a user service (enables lingering) |
 | `agent_workstation_herdr_working_directory` | `%h` | Service working directory of an account without a workspace. Herdr starts in the account's `workspace`, or else in its `dev_workstation_accounts` entry's `workspace` |
 | `agent_workstation_herdr_path` | `~/.local/bin`, `~/.dotnet/tools`, system | Service `PATH` |
 | `agent_workstation_herdr_rootless_docker` | `true` | Export `DOCKER_HOST` for the account's rootless engine |
 | `agent_workstation_herdr_environment_files` | `toolchain.env` in `dev_workstation_config_dir` (`/etc/dev-workstation` when unset) | Absolute paths of environment files the service loads, each optional. Agents started by Herdr run in non-login shells that never read `/etc/profile.d`, so this is how `dev_workstation`'s toolchain environment reaches them. A running console reads a change at its next restart; the check fails while the loaded unit lacks a listed file |
-| `agent_workstation_herdr_integrations` | `[claude, codex, cursor, opencode]` | Integrations installed when not current; their CLIs come from this role (`pinned`) or the account's `PATH` (`external`); set `[]` when Herdr is disabled |
+| `agent_workstation_herdr_integrations` | With `herdr`, enabled pinned CLIs or all four external CLIs. Otherwise `[]` | Installs missing integrations. Each needs its pinned CLI or a CLI on the account's `PATH` in external mode |
 | `agent_workstation_herdr_config` | onboarding off, resume agents | Written only when absent |
 | `agent_workstation_fresh_defaults` | `{}` | Fresh preferences added under existing ones; the account's values win |
 | `agent_workstation_browser` | `true` | Install and check the shared browser |
@@ -147,6 +186,13 @@ Change `version` and `sha256` in `agent_workstation_tools` together, from the pu
 or the signed package index. Cursor publishes no independent digest: record the digest of the HTTPS
 download at pin time. `--check --diff` shows the tools that would install; the apply installs them beside
 the old version and switches links.
+
+For Core, take the Linux x86_64 archive URL and SHA-256 from the versioned
+[release manifest](https://releases.herdr.dev/core/0.1.23/manifest.json). Compute `executable_sha256`
+on the extracted `herdr-core` after verifying the archive. The role verifies that second digest on
+extraction, repeat apply and check. If replacing the whole tools map, include both digests to enable
+adoption. Without the second digest the role refuses regular files. Keep the two account commands
+in order (`[herdr-core, hc]`) when overriding the sources map.
 
 ## Requirements
 
