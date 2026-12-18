@@ -32,16 +32,23 @@ secret on a clipboard, and one more thing to redo when either host is rebuilt.
 
 3. **Which secret leaves a host.** Only a consumer's own credential, and only to that consumer. When the consumer
    runs on the issuer host, nothing leaves it: the consumer role reads the credential from the issuer's state file. For
-   a consumer on another host, the consumer's apply reads its credential from the issuer host and writes it to its own
-   token file (mode 0600, the same file `host_collector` uses today). The value passes through the control node's
-   memory only: read and written with `no_log`, never written to the project, the lock, the operator env file or a log.
-   This needs the CLI to let a host's run reach a second host for this one read; the generated inventory holds one host
-   today (open question 1).
+   a consumer on another host, the consumer's apply obtains its credential from the issuer host, by the path open
+   question 1 chooses, and writes it to its own token file (mode 0600, the same file `host_collector` uses today). The
+   value is handled with `no_log` and never written to the project, the lock, the operator env file or a log.
+   Two accepted contracts change with this record, and accepting it amends them:
+   - Decision 0002 generates the guard "one host per run". If open question 1 takes the CLI path, this one read from
+     the issuer host becomes an exception to that guard, and 0002's index row names 0007 as amending it.
+   - `host_collector` "never reads or writes the token" today. In the generated mode it writes the token file; the
+     owner-entered mode stays as it is.
 
-4. **Rotation is expand, then contract.** A rotation adds a second credential to the consumer's account while the
-   first still works; the consumer's next apply writes the new one and restarts; its check confirms an accepted export;
-   the issuer's next apply revokes the old one. A maximum age is a role variable, and the issuer's check reports each
-   credential's age and fails past it, so rotation is due by a check, not by memory.
+4. **Rotation is expand, then contract, and the issuer starts it.** The issuer's apply starts a rotation when a
+   credential passes a rotation age, a role variable below the maximum age: it adds a second credential to the
+   consumer's account while the first still works. The consumer's next apply writes the new one and restarts; its check
+   confirms an accepted export. The issuer revokes the old credential only on an apply that sees the service report the
+   new credential in use, so an issuer applied before its consumer never revokes a credential still in use; until then
+   both stay, and the issuer's check reports the rotation as pending. The issuer's check reports each credential's age
+   and fails past the maximum age, so a rotation nobody completes is caught by a check, not by memory. Whether the
+   service can report a credential's last use belongs to open question 3.
 
 5. **Rebuild.**
    - *Consumer rebuilt:* its first apply reads its existing credential from the issuer again; nothing is regenerated.
@@ -65,4 +72,5 @@ secret on a clipboard, and one more thing to redo when either host is rebuilt.
    CLI the only path between hosts; the second needs no CLI change but opens a port.
 2. Whether the consumer list lives in the issuer's variables (explicit, reviewed) or is derived from the manifest's
    hosts that run the consumer role (no duplication, but couples two hosts' variables).
-3. Which service's role is the first issuer, and whether its local API can create a least-privilege ingest account.
+3. Which service's role is the first issuer, whether its local API can create a least-privilege ingest account, and
+   whether it reports when a credential was last used, which revoking safely after a rotation needs.
