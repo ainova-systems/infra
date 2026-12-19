@@ -198,3 +198,42 @@ in order (`[herdr-core, hc]`) when overriding the sources map.
 
 `dev_workstation` applied first (accounts, Node). `acl` is installed so tasks can run as the
 unprivileged account. Network access to the tool sources at apply time.
+
+## Shared Codex preferences
+
+Set `agent_workstation_codex_preferences: true` in host or group variables to manage
+`~/.codex/config.toml` for **every** entry in `agent_workstation_accounts`. The default
+`false` skips this control entirely. Turning it off leaves previously applied values in place.
+This is independent of tool selection and works in both `pinned` and `external` modes.
+The normal apply handles new accounts after `dev_workstation` creates them.
+
+| Root key | Requested value |
+|---|---|
+| `approval_policy` | `"on-request"` |
+| `approvals_reviewer` | `"auto_review"` |
+| `project_doc_max_bytes` | At least `262144`, keeping larger integers |
+
+Only the account file is in scope. Comments, profiles, project trust, permissions and sandbox
+settings stay intact. The control never opens credentials, sessions or managed policy files.
+It checks the stored preferences only. Higher-priority policy may still affect running clients.
+
+For existing accounts with the role prerequisites already installed, preview with
+`infra plan <host> -- --tags codex_preferences`. Inspect the account names and proposed
+key assignments. Apply with `infra apply <host> -- --tags codex_preferences` and repeat
+the plan to verify there are no pending assignments. The tag selects this control and
+its guards. Project hooks tagged `always` still run. Use
+`infra check <host> --role agent_workstation` to check the full role read-only.
+Missing or different values fail that check. The target's system Python parses TOML
+as the coding account and returns only the managed assignments needed, omitting old values.
+
+The writer creates a missing directory with mode 0700 and publishes changed files with
+mode 0600. It rejects symlink components, non-regular or multiply linked files, wrong
+ownership or group/other write access on the home, Codex directory or file, malformed
+TOML, conflicting types and edits requiring replacement of a multiline value.
+Correct these conditions before retrying. Apply locks the home and existing file,
+checks identity and timestamps again before atomic replacement, and uses exclusive
+publication for a missing file. Pause other editors during apply. Advisory locks cannot
+exclude an uncooperative writer in the interval between the final check and rename.
+
+Run `python3 collection/tests/codex_preferences_test.py` from the repository root
+to exercise creation, drift, preservation, unsafe paths and concurrent edits in temporary homes.

@@ -2,6 +2,7 @@
 # Apply. Idempotent; stops on the first unexpected state instead of repairing around it.
 
 - name: Assert supported platform
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - ansible_facts.distribution == 'Ubuntu'
@@ -11,8 +12,10 @@
     quiet: true
 
 - name: Assert inputs
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
+      - agent_workstation_codex_preferences is boolean
       - agent_workstation_accounts | length > 0
       - agent_workstation_accounts | map(attribute='name') | unique | length == agent_workstation_accounts | length
       - agent_workstation_service_tokens is sequence and agent_workstation_service_tokens is not string
@@ -23,6 +26,7 @@
     quiet: true
 
 - name: Assert account entries
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - item is mapping
@@ -97,10 +101,12 @@
   ansible.builtin.import_tasks: validate-tools.yml
 
 - name: Read coding accounts
+  tags: [codex_preferences]
   ansible.builtin.getent:
     database: passwd
 
 - name: Assert coding accounts exist and are not root
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - item.name in ansible_facts.getent_passwd
@@ -112,6 +118,7 @@
     label: "{{ item.name }}"
 
 - name: Read sudo rights of coding accounts
+  tags: [codex_preferences]
   ansible.builtin.command:
     argv: [sudo, -l, -U, "{{ item.name }}"]
   environment:
@@ -125,6 +132,7 @@
     label: "{{ item.name }}"
 
 - name: Assert coding accounts cannot run sudo
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       # Some sudo implementations exit 0 on a denied listing; require the denial text.
@@ -143,6 +151,12 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
+
+- name: Configure account Codex preferences
+  ansible.builtin.import_tasks: codex-preferences.yml
+  vars:
+    agent_workstation__preferences_mode: "{{ 'plan' if ansible_check_mode else 'apply' }}"
+  tags: [codex_preferences]
 
 - name: Create root-owned tool directories
   ansible.builtin.file:
