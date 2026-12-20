@@ -216,12 +216,6 @@ dev_workstation__sudo_account_missing: >-
   {{ ((dev_workstation_user.stdout | default('')) ~ ' ' ~ (dev_workstation_user.stderr | default('')))
      is search("(unknown user:? " ~ name ~ "|user '" ~ name ~ "' not found)(\s|$)", ignorecase=True) }}
 
-# The authorized_keys file of the current account (loop_var dev_workstation_account), exactly the declared keys,
-# one per line. The newline is built in a statement: escapes in a bare expression stay literal.
-dev_workstation__authorized_keys_content: >-
-  {%- set newline = '\n' -%}
-  {%- for key in dev_workstation_account.authorized_keys | default([]) -%}{{ key }}{{ newline }}{%- endfor -%}
-
 # Names of the current account's generic scopes: their token files must use TOKEN=, never the legacy GH_TOKEN=.
 dev_workstation__generic_scopes: >-
   {{ dev_workstation__scopes[dev_workstation_account.name] | default([])

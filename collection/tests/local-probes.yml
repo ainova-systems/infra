@@ -888,14 +888,12 @@
           - dev_workstation__intelligence_on_calendar == 'weekly'
           - dev_workstation__intelligence_unit_version == dev_workstation_intelligence_version
 
-    - name: Assert the authorized keys content of an account
+    - name: Assert an account's login keys are public keys
       vars:
         dev_workstation_account:
           authorized_keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly, ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note]
       ansible.builtin.assert:
         that:
-          - dev_workstation__authorized_keys_content.splitlines() == dev_workstation_account.authorized_keys
-          - dev_workstation__authorized_keys_content is search('\n$')
           - dev_workstation_account.authorized_keys | reject('match', dev_workstation__public_key_pattern) | list | length == 0
           - "'-----BEGIN OPENSSH PRIVATE KEY-----' is not match(dev_workstation__public_key_pattern)"
 
@@ -1721,10 +1719,6 @@
           account: compose_host_deploy_user
           size: "compose_host__authorized_keys_stat.stat.size <= "
           read_ok: compose_host__authorized_keys.rc == 0
-        - file: dev_workstation/tasks/check_account.yml
-          account: dev_workstation_account.name
-          size: "dev_workstation_ssh_paths.results[1].stat.size <= "
-          read_ok: dev_workstation_ssh_keys.rc == 0
         - file: host_base/tasks/check.yml
           account: item.item.item.name
           size: "keys_stat.size > "
@@ -1742,10 +1736,158 @@
     host_base_extra_admins:
       - {name: beta}
       - {name: gamma, keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo]}
-    host_base_ssh_extra_users: [coder]
+    host_base_ssh_extra_users: [deploy, coder]
+    host_base_coding_accounts:
+      - {name: coder, git_name: Coder, git_email: coder@example.invalid}
+      - {name: helper, authorized_keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note]}
+      - {name: idle, authorized_keys: []}
   tasks:
     - name: Load host_base's derived values
       ansible.builtin.include_vars: ../roles/host_base/vars/main.yml
+
+    - name: Assert every coding account logs in as itself with root-owned keys
+      ansible.builtin.assert:
+        that:
+          - host_base__coding_names == ['coder', 'helper', 'idle']
+          - host_base__coding[0]['keys'] == host_base_admin_keys
+          - host_base__coding_files.coder == host_base_admin_keys[0] ~ local_probes_newline
+          - host_base__coding_files.helper == 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note' ~ local_probes_newline
+          - host_base__coding_files.idle == ''
+          - >-
+            host_base__match_user == [{'user': 'coder,helper,idle',
+                                       'rules': ['AuthorizedKeysFile /etc/ssh/authorized_keys/%u']}]
+        fail_msg: "derived {{ host_base__coding }} / {{ host_base__coding_files }} / {{ host_base__match_user }}"
+      vars:
+        local_probes_newline: "{% set newline = '\n' %}{{ newline }}"
+
+    - name: Assert a host without coding accounts writes no Match block
+      vars:
+        host_base_coding_accounts: []
+      ansible.builtin.assert:
+        that:
+          - host_base__match_user == []
+          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'deploy', 'coder']
+
+    # Fixtures as task variables: nothing in this play registers these probe results.
+    - name: Assert the check controls of a coding account's login
+      vars:
+        host_base_coding_accounts: "{{ item.accounts | default([{'name': 'coder'}]) }}"
+        local_probes_sshd_ok: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha\nallowusers coder"
+        local_probes_file_ok:
+          isreg: true
+          islnk: false
+          pw_name: root
+          gr_name: root
+          mode: '0644'
+          checksum: "{{ host_base__coding_files['coder'] | hash('sha256') }}"
+        host_base__coding_dir_stat: {stat: "{{ item.dir | default({'isdir': true, 'islnk': false, 'pw_name': 'root', 'gr_name': 'root', 'mode': '0755'}) }}"}
+        host_base__coding_sshd:
+          results: [{item: {name: coder}, rc: 0, stdout: "{{ item.sshd | default(local_probes_sshd_ok) }}"}]
+        host_base__coding_file_stat:
+          results: [{item: {name: coder}, stat: "{{ item.file | default(local_probes_file_ok) }}"}]
+        host_base__coding_file:
+          results: [{item: {item: {name: coder}}, rc: 0, stdout_lines: "{{ item.keys_read | default(host_base__coding[0]['keys']) }}"}]
+        host_base__coding_writable:
+          results: [{item: {name: coder}, rc: 0, stdout: "{{ item.writable | default('') }}", stdout_lines: "{{ (item.writable | default('')).split() }}"}]
+      ansible.builtin.assert:
+        that:
+          - host_base__coding_failures == item.failures
+        fail_msg: "{{ item.case }}: {{ host_base__coding_failures }}"
+      loop:
+        - {case: conforming, failures: []}
+        - case: a key comment beyond ASCII
+          accounts: [{name: coder, authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly clé-ключ"]}]
+          failures: []
+        - case: keys from the home
+          sshd: "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nallowusers alpha coder"
+          writable: /home/coder/.ssh
+          failures:
+            - coder authorized keys are not read from /etc/ssh/authorized_keys/coder alone
+            - "coder can write its authorized keys path: /home/coder/.ssh"
+        - case: not in AllowUsers
+          sshd: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha"
+          failures: [sshd AllowUsers lacks coder]
+        - case: owned by the account
+          file: {isreg: true, islnk: false, pw_name: coder, gr_name: coder, mode: '0644', checksum: "{{ local_probes_file_ok.checksum }}"}
+          failures: [/etc/ssh/authorized_keys/coder is not root:root 0644]
+        - case: an undeclared key added
+          keys_read: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly, ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo]
+          failures: [/etc/ssh/authorized_keys/coder differs from the declared keys of coder]
+        - case: a link
+          file: {isreg: false, islnk: true}
+          failures: [/etc/ssh/authorized_keys/coder is not a regular file]
+        - case: a writable directory
+          dir: {isdir: true, islnk: false, pw_name: root, gr_name: root, mode: '0777'}
+          writable: /etc/ssh/authorized_keys
+          failures:
+            - /etc/ssh/authorized_keys is not a root:root 0755 directory
+            - "coder can write its authorized keys path: /etc/ssh/authorized_keys"
+      loop_control:
+        label: "{{ item.case }}"
+
+    # The writable-path probe itself, run here as the control node's account against paths it can and cannot write.
+    - name: Run the check's writable-path probe locally
+      vars:
+        local_probes_dir: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/host-base-probe-{{ 999999 | random(seed=inventory_hostname ~ now()) }}"
+      block:
+        - name: Create a directory the account owns, holding a file
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}/own"
+            state: directory
+            mode: "0700"
+
+        - name: Write a file the account owns
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir }}/own/keys"
+            content: "x\n"
+            mode: "0600"
+
+        - name: Probe a writable file, a missing file under a writable directory and a root-only path
+          ansible.builtin.command:
+            argv: >-
+              {{ ['sh', '-c', host_base__writable_probe, 'probe', local_probes_dir ~ '/own/keys',
+                  local_probes_dir ~ '/own/missing/keys', '/proc/1/root/.ssh/authorized_keys'] }}
+            expand_argument_vars: false
+          register: local_probes_writable
+          changed_when: false
+
+        - name: Read the account's user ID
+          ansible.builtin.command: id -u
+          register: local_probes_uid
+          changed_when: false
+
+        - name: Assert the probe names exactly the paths the account could change
+          ansible.builtin.assert:
+            that:
+              - local_probes_writable.stdout_lines[:2] == [local_probes_dir ~ '/own/keys', local_probes_dir ~ '/own']
+              - local_probes_uid.stdout == '0' or local_probes_writable.stdout_lines | length == 2
+            fail_msg: "probe printed {{ local_probes_writable.stdout_lines }}"
+      always:
+        - name: Remove the probe directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}"
+            state: absent
+
+    # host_base reloads sshd itself and passes ssh_server_enabled false to ssh_hardening's later runs, which skips its
+    # restart handler only while that handler is conditioned on the variable: a collection update that drops the
+    # condition would bring the restart back.
+    - name: Read ssh_hardening's handlers
+      ansible.builtin.command:
+        argv: [ansible-galaxy, collection, list, devsec.hardening, --format, json]
+      register: local_probes_devsec
+      changed_when: false
+
+    - name: Assert ssh_hardening restarts sshd only while ssh_server_enabled is true
+      vars:
+        local_probes_devsec_path: >-
+          {{ (local_probes_devsec.stdout | from_json).keys() | first }}/devsec/hardening/roles/ssh_hardening/handlers/main.yml
+        local_probes_handlers: "{{ lookup('ansible.builtin.file', local_probes_devsec_path) | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_handlers | length > 0
+          - local_probes_handlers | map(attribute='when', default='') | map('string') | select('search', 'ssh_server_enabled')
+            | list | length == local_probes_handlers | length
+        fail_msg: "ssh_hardening handlers: {{ local_probes_handlers }}"
 
     - name: Assert every admin gets an account, keys, SSH and sudo
       ansible.builtin.assert:
@@ -1753,7 +1895,7 @@
           - host_base__admin_names == ['alpha', 'beta', 'gamma']
           - (host_base__admins | selectattr('name', 'equalto', 'beta') | first)['keys'] == host_base_admin_keys
           - (host_base__admins | selectattr('name', 'equalto', 'gamma') | first)['keys'] | first is search('BodyTwo')
-          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'coder']
+          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'coder', 'helper', 'idle', 'deploy']
           - host_base__sudoers_content == local_probes_sudoers
         fail_msg: "derived {{ host_base__admins }} / {{ host_base__ssh_users }} / {{ host_base__sudoers_content }}"
       vars:

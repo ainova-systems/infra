@@ -358,7 +358,7 @@ function status(parsed: Parsed): number {
   }
   if (project.manifest.connect.length > 0) {
     out.push('', 'TARGET'.padEnd(16) + 'HOST'.padEnd(28) + 'ACCOUNT');
-    for (const target of project.manifest.connect) out.push(target.name.padEnd(16) + target.host.padEnd(28) + target.account + (target.direct ? ' (direct)' : ''));
+    for (const target of project.manifest.connect) out.push(target.name.padEnd(16) + target.host.padEnd(28) + target.account);
   }
   process.stdout.write(out.join('\n') + '\n');
   return 0;

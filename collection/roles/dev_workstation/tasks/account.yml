@@ -119,45 +119,6 @@
             mode: "{{ dev_workstation_account.workspace_mode | default('0750') }}"
             follow: false
 
-    - name: Configure the authorized keys of {{ dev_workstation_account.name }}
-      when: dev_workstation_account.authorized_keys is defined
-      block:
-        - name: Read the SSH paths of {{ dev_workstation_account.name }}
-          ansible.builtin.stat:
-            path: "{{ item }}"
-            follow: false
-            get_checksum: false
-          loop:
-            - "{{ dev_workstation_home }}/.ssh"
-            - "{{ dev_workstation_home }}/.ssh/authorized_keys"
-          register: dev_workstation_ssh_paths
-
-        - name: Assert the SSH paths are no links for {{ dev_workstation_account.name }}
-          ansible.builtin.assert:
-            that:
-              - >-
-                not dev_workstation_ssh_paths.results[0].stat.exists
-                or (dev_workstation_ssh_paths.results[0].stat.isdir and not dev_workstation_ssh_paths.results[0].stat.islnk)
-              - >-
-                not dev_workstation_ssh_paths.results[1].stat.exists
-                or (dev_workstation_ssh_paths.results[1].stat.isreg and not dev_workstation_ssh_paths.results[1].stat.islnk)
-            fail_msg: "~/.ssh of {{ dev_workstation_account.name }} or its authorized_keys is a link or of the wrong type."
-            quiet: true
-
-        - name: Create the SSH directory of {{ dev_workstation_account.name }}
-          ansible.builtin.file:
-            path: "{{ dev_workstation_home }}/.ssh"
-            state: directory
-            mode: "0700"
-            follow: false
-
-        - name: Write exactly the declared authorized keys of {{ dev_workstation_account.name }}
-          ansible.builtin.copy:
-            content: "{{ dev_workstation__authorized_keys_content }}"
-            dest: "{{ dev_workstation_home }}/.ssh/authorized_keys"
-            mode: "0600"
-            follow: false
-
     - name: Prefetch the fallback pnpm for {{ dev_workstation_account.name }}
       ansible.builtin.command:
         argv: [/usr/local/bin/corepack, install, --global, "pnpm@{{ dev_workstation_pnpm_fallback_version }}"]

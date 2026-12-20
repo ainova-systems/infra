@@ -123,7 +123,7 @@ test('status lists the lock, hosts and targets without printing addresses', asyn
     assert.equal(result.code, 0);
     assert.match(result.out, /locked\s+v0\.5\.0 aaaaaaaaaaaa/);
     assert.match(result.out, /demo-dev-01\s+dev\s+active\s+set/);
-    assert.match(result.out, /demo1\s+demo-dev-01\s+coder \(direct\)/);
+    assert.match(result.out, /demo1\s+demo-dev-01\s+coder\n/);
     assert.doesNotMatch(result.out, /10\.0\.0\.5/);
   } finally {
     fixture.cleanup();
@@ -444,7 +444,7 @@ test('init creates a manifest a fresh project validates against once locked', as
 /** A project whose targets demo1 and demo2 on demo-dev-01 both declare app; demo2 names its command. */
 function uiFixture(port: number, command = 'ops') {
   return fixtureProject({
-    'infra.yaml': MANIFEST_TEXT.replace('  demo1: { host: demo-dev-01, account: coder, direct: true }\n', `  demo1: { host: demo-dev-01, account: coder, direct: true, ui: { app: ${port} } }\n`).replace(
+    'infra.yaml': MANIFEST_TEXT.replace('  demo1: { host: demo-dev-01, account: coder }\n', `  demo1: { host: demo-dev-01, account: coder, ui: { app: ${port} } }\n`).replace(
       '  demo2: { host: demo-dev-01, account: other }\n',
       `  demo2: { host: demo-dev-01, account: other, ui: { app: ${port}, docs: 5081 }, command: ${command} }\n`,
     ),

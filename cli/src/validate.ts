@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { codingAccountsOf } from './accounts.ts';
 import { envProblems, readEnvFile } from './env.ts';
 import { lockProblems, readLock } from './lock.ts';
-import { CLASSES, type Project } from './manifest.ts';
+import { CLASSES, MANIFEST, type Project } from './manifest.ts';
 import { isRecord, readYaml } from './util.ts';
 
 export interface Findings {
@@ -119,16 +120,20 @@ export function validateProject(project: Project): Findings {
     }
   }
 
-  // Connect targets: a direct login needs the account to accept the operator key.
+  // Connect targets: a coding account logs in as itself whatever direct says.
   for (const target of manifest.connect) {
-    if (!target.direct) continue;
-    const accounts = varFiles(hostVarsDir, target.host).flatMap((file) => {
-      const value = topKeys(file).dev_workstation_accounts;
-      return Array.isArray(value) ? value : [];
-    });
-    const account = accounts.find((item) => isRecord(item) && item.name === target.account);
-    if (accounts.length > 0 && !(isRecord(account) && account.authorized_keys !== undefined)) {
-      errors.push(`connect.${target.name}: direct, but ${target.account} declares no authorized_keys in host_vars/${target.host}`);
+    if (target.leftoverDirect) {
+      warnings.push(`connect.${target.name}: direct is no longer read, since every coding account takes its own login; remove the key from ${MANIFEST}`);
+    }
+  }
+
+  // An AllowUsers entry for a coding account follows from the account list now.
+  const coding = new Set(manifest.hosts.flatMap((host) => [...codingAccountsOf(project, host.id)]));
+  for (const file of variableFiles) {
+    const extra = topKeys(file).host_base_ssh_extra_users;
+    const redundant = Array.isArray(extra) ? extra.filter((name) => typeof name === 'string' && coding.has(name)) : [];
+    if (redundant.length > 0) {
+      warnings.push(`${rel(file)}: host_base_ssh_extra_users lists the coding account(s) ${redundant.join(', ')}, which log in without it; remove them`);
     }
   }
 

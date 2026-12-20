@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadProject } from './manifest.ts';
-import { fixtureProject } from './test-support.ts';
+import { fixtureProject, MANIFEST_TEXT } from './test-support.ts';
 import { validateProject } from './validate.ts';
 
 function findings(files: Record<string, string | null> = {}) {
@@ -64,9 +64,17 @@ test('the env example is required and checked; the live file is checked and must
   assert.ok(findings({ '.gitignore': '' }).errors.some((e) => /\.env is not ignored by Git/.test(e)));
 });
 
-test('a direct connect target needs the account to accept the operator key', () => {
-  const { errors } = findings({ 'ansible/host_vars/demo-dev-01.yml': 'dev_workstation_accounts:\n  - name: coder\n  - name: other\n' });
-  assert.deepEqual(errors, ['connect.demo1: direct, but coder declares no authorized_keys in host_vars/demo-dev-01']);
+test('a leftover direct key is reported with what to do, and changes nothing else', () => {
+  const result = findings({ 'infra.yaml': MANIFEST_TEXT.replace('account: coder }', 'account: coder, direct: true }') });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings, ['connect.demo1: direct is no longer read, since every coding account takes its own login; remove the key from infra.yaml']);
+});
+
+test('an AllowUsers entry for a coding account is reported as no longer needed', () => {
+  const { errors, warnings } = findings({ 'ansible/group_vars/all.yml': 'host_base_admin_user: admin\nhost_base_ssh_extra_users: [deploy, coder]\n' });
+  // host_base_coding_accounts names them as well as dev_workstation_accounts does.
+  assert.deepEqual(errors, []);
+  assert.deepEqual(warnings, ['ansible/group_vars/all.yml: host_base_ssh_extra_users lists the coding account(s) coder, which log in without it; remove them']);
 });
 
 test('a project playbook may not read the environment either', () => {
