@@ -18,12 +18,18 @@ test('the coding accounts of a host: host_base_coding_accounts, else dev_worksta
     'ansible/group_vars/all.yml': 'host_base_admin_user: admin\ndev_workstation_accounts: [{ name: shared }]\n',
     'ansible/host_vars/demo-staging-01.yml': 'host_base_coding_accounts: [{ name: ops }]\ndev_workstation_accounts: [{ name: dev }]\n',
   });
+  const layered = fixtureProject({
+    'ansible/host_vars/demo-dev-01.yml': null,
+    'ansible/host_vars/demo-dev-01/main.yml': 'dev_workstation_accounts: [{ name: split }]\n',
+  });
   try {
     const project = loadProject(fixture.root);
     assert.deepEqual([...codingAccountsOf(project, 'demo-dev-01')], ['coder', 'other']);
     assert.deepEqual([...codingAccountsOf(project, 'demo-staging-01')], ['ops']);
+    assert.deepEqual([...codingAccountsOf(loadProject(layered.root), 'demo-dev-01')], ['split']);
   } finally {
     fixture.cleanup();
+    layered.cleanup();
   }
 });
 

@@ -70,7 +70,8 @@ optional: a manifest without them reads as before, so `contract` stays 1.
 A target whose `account` is a coding account of its host (`host_base_coding_accounts`, by default
 `dev_workstation_accounts`) logs in as that account for every action, with the operator's key, which `host_base`
 accepts for it from a root-owned key file ([host_base › Coding accounts](../collection/roles/host_base/README.md#coding-accounts)).
-Any other account (an operations host's viewer) takes no login: the admin logs in and switches to it with `sudo`, and
+Only a literal list is read there: a templated value counts as no coding account. Any other account (an operations
+host's viewer) takes no login: the admin logs in and switches to it with `sudo`, and
 `code` refuses it. A `direct` key left from earlier releases still parses and changes nothing: `infra validate`
 reports it, and removing it is the whole migration.
 
