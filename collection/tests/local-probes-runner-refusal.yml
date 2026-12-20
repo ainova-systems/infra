@@ -1,0 +1,18 @@
+---
+# One github_actions_runner step against a refusing stand-in Compose client (local-probes.yml): its failure report
+# quotes the refusal from both standard output and standard error.
+- name: Run the refused step
+  block:
+    - name: Run the refused runner step {{ local_probes_refused_step }}
+      ansible.builtin.include_tasks: ../roles/github_actions_runner/tasks/{{ local_probes_refused_step }}.yml
+
+    - name: Fail when the refused step did not fail
+      ansible.builtin.fail:
+        msg: "{{ local_probes_refused_step }} did not report the refusal"
+  rescue:
+    - name: Assert the report quotes both streams
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is search('the forge refused')
+          - ansible_failed_result.msg is search('refers to undefined volume')
+        fail_msg: "{{ local_probes_refused_step }}: {{ ansible_failed_result.msg }}"

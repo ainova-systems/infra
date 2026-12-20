@@ -49,12 +49,14 @@
   failed_when: false
   no_log: true
 
+# The tail of both streams: Compose prints its own refusals on standard error, config.sh the forge's on standard output.
 - name: Report a failed deregistration of {{ github_actions_runner__name }}
   ansible.builtin.fail:
     msg: >-
       Deregistration of {{ github_actions_runner__name }} failed (rc {{ github_actions_runner__deregistration.rc }});
       the container and volume were kept:
-      {{ (github_actions_runner__deregistration.stdout_lines | default([]))[-15:] | join(' | ') }}
+      {{ ((github_actions_runner__deregistration.stdout_lines | default([]))[-15:]
+          + (github_actions_runner__deregistration.stderr_lines | default([]))[-15:]) | select | join(' | ') }}
   when:
     - github_actions_runner__deregistration is not skipped
     - github_actions_runner__deregistration.rc != 0
