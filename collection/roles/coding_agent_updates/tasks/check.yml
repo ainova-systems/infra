@@ -96,6 +96,30 @@
     label: "{{ item[0].item }}/{{ item[1].command }}"
   register: coding_agent_updates__links
 
+- name: Read what the CLIs taken off the list left behind
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: >-
+    {{ coding_agent_updates__removed | map(attribute='name') | map('regex_replace', '^', coding_agent_updates_root ~ '/current/')
+       | list
+       + coding_agent_updates__removed | map(attribute='name')
+         | map('regex_replace', '^', coding_agent_updates_state_dir ~ '/') | map('regex_replace', '$', '.tsv') | list
+       + coding_agent_updates__removed_commands | map(attribute='command')
+         | map('regex_replace', '^', coding_agent_updates_wrapper_dir ~ '/') | list }}
+  register: coding_agent_updates__leftovers
+
+- name: Read the account links of the CLIs taken off the list
+  ansible.builtin.stat:
+    path: "{{ item[0].stdout.split(':')[5] }}/.local/bin/{{ item[1].command }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ coding_agent_updates__passwd.results | product(coding_agent_updates__removed_commands) | list }}"
+  loop_control:
+    label: "{{ item[0].item }}/{{ item[1].command }}"
+  register: coding_agent_updates__removed_links
+
 - name: Run each CLI as each account
   ansible.builtin.command:
     argv:
@@ -161,6 +185,18 @@
       {%- for r in coding_agent_updates__versions.results if r.rc != 0 -%}
       {{ r.item[0].item }} cannot run {{ r.item[1].command }};
       {%- endfor -%}
+    coding_agent_updates__leftover_failures: >-
+      {%- for r in coding_agent_updates__leftovers.results if r.stat.exists or r.stat.islnk | default(false) -%}
+      {{ r.item }} remains of a CLI taken off coding_agent_updates_tools;
+      {%- endfor -%}
+      {%- for name in coding_agent_updates__removed_dirs -%}
+      {{ coding_agent_updates_root }}/{{ name }} remains of a CLI taken off coding_agent_updates_tools;
+      {%- endfor -%}
+      {%- for r in coding_agent_updates__removed_links.results
+            if r.stat.islnk | default(false) and r.stat.lnk_target == coding_agent_updates_wrapper_dir ~ '/' ~ r.item[1].command -%}
+      {{ r.item[0].item }} ~/.local/bin/{{ r.item[1].command }} still links a CLI taken off coding_agent_updates_tools;
+      {%- endfor -%}
     coding_agent_updates__failures: >-
       {{ ((coding_agent_updates__file_failures | default('', true)) ~ (coding_agent_updates__state_failures | default('', true))
-          ~ (coding_agent_updates__account_failures | default('', true))).split(';') | map('trim') | select | list }}
+          ~ (coding_agent_updates__account_failures | default('', true))
+          ~ (coding_agent_updates__leftover_failures | default('', true))).split(';') | map('trim') | select | list }}

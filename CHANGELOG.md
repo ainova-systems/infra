@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- OpenCode is no longer installed by default by `coding_agent_updates` or `agent_workstation`, nor its Herdr integration: OpenCode 2.x serves every account of a host from one unauthenticated loopback port, so one account could drive another's agent. A host that used the defaults loses OpenCode on its next apply; add `opencode` back only on a host with a single coding account.
+- `coding_agent_updates` and `agent_workstation` remove what they installed for a CLI, tool or Herdr integration taken off their lists (version directories, wrappers, current selection, updater state, command links, the Herdr integration and, for `herdr`, its user unit), and their checks fail while any of it remains.
+
 ### Fixed
 
 - `github_actions_runner`: a failed registration or deregistration reports what the command printed on standard error as well as standard output, so a refusal from Compose no longer leaves the message empty after the colon.

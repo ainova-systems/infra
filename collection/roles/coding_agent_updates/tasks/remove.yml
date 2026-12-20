@@ -1,0 +1,60 @@
+---
+# What this role installed for a CLI that is no longer in coding_agent_updates_tools: account links first, so no
+# account resolves a command whose wrapper is gone, then wrappers, the current link, the updater state and every
+# version directory. A running session keeps its open binary until it ends. Only links that point at this role's
+# wrappers are removed from an account; any other file there stays.
+
+- name: Read the account links of the removed CLIs
+  ansible.builtin.stat:
+    path: "{{ item[0].stdout.split(':')[5] }}/.local/bin/{{ item[1].command }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ coding_agent_updates__passwd.results | product(coding_agent_updates__removed_commands) | list }}"
+  loop_control:
+    label: "{{ item[0].item }}/{{ item[1].command }}"
+  register: coding_agent_updates__removed_links
+
+- name: Unlink the removed CLIs from each account
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: absent
+  become: true
+  become_user: "{{ item.item[0].item }}"
+  loop: >-
+    {{ coding_agent_updates__removed_links.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk')
+       | list }}
+  loop_control:
+    label: "{{ item.item[0].item }}/{{ item.item[1].command }}"
+  when: item.stat.lnk_target == coding_agent_updates_wrapper_dir ~ '/' ~ item.item[1].command
+
+- name: Remove the wrappers of the removed CLIs
+  ansible.builtin.file:
+    path: "{{ coding_agent_updates_wrapper_dir }}/{{ item.command }}"
+    state: absent
+  loop: "{{ coding_agent_updates__removed_commands }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Remove the current selection and updater state of the removed CLIs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ coding_agent_updates__removed | map(attribute='name') | map('regex_replace', '^', coding_agent_updates_root ~ '/current/')
+       | list
+       + coding_agent_updates__removed | map(attribute='name')
+         | map('regex_replace', '^', coding_agent_updates_state_dir ~ '/') | map('regex_replace', '$', '.tsv') | list }}
+
+- name: Read the version directories under the root
+  ansible.builtin.command:
+    # The trailing slash makes find enter a root that is itself a link, as the updater does; links inside stay out.
+    argv: [find, "{{ coding_agent_updates_root }}/", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+  register: coding_agent_updates__version_dirs
+  changed_when: false
+  check_mode: false
+
+- name: Remove the version directories of the removed CLIs
+  ansible.builtin.file:
+    path: "{{ coding_agent_updates_root }}/{{ item }}"
+    state: absent
+  loop: "{{ coding_agent_updates__removed_dirs }}"

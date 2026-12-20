@@ -104,6 +104,44 @@
   loop_control:
     label: "{{ item.item.command }}"
 
+- name: Read the tool directories
+  ansible.builtin.command:
+    argv: [find, "{{ agent_workstation_root }}/tools/", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+  register: agent_workstation__tool_dirs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the wrappers and system links of removed tools
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  register: agent_workstation__check_removed
+  loop: >-
+    {{ agent_workstation__removed_commands | selectattr('wrap') | map(attribute='command')
+       | map('regex_replace', '^', agent_workstation_wrapper_dir ~ '/') | list
+       + agent_workstation__removed_commands | selectattr('link', 'equalto', 'system') | map(attribute='command')
+         | map('regex_replace', '^', '/usr/local/bin/') | list }}
+
+- name: Check removed tools left nothing behind
+  ansible.builtin.assert:
+    that:
+      - agent_workstation__removed_dirs | length == 0
+      - agent_workstation__check_leftovers | length == 0
+    fail_msg: >-
+      tools taken off agent_workstation_enabled_tools are still installed:
+      {{ (agent_workstation__removed_dirs | map('regex_replace', '^', agent_workstation_root ~ '/tools/') | list
+          + agent_workstation__check_leftovers) | join(', ') }}; apply agent_workstation
+    quiet: true
+  vars:
+    agent_workstation__check_leftovers: >-
+      {{ agent_workstation__check_removed.results | selectattr('stat.exists')
+         | rejectattr('item', 'match', '^/usr/local/bin/') | map(attribute='item') | list
+         + agent_workstation__check_removed.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk')
+           | selectattr('item', 'match', '^/usr/local/bin/')
+           | selectattr('stat.lnk_target', 'match', agent_workstation__managed_link) | map(attribute='item') | list }}
+
 - name: Read managed agent-auth files
   ansible.builtin.command:
     argv: [cat, "{{ item.path }}"]

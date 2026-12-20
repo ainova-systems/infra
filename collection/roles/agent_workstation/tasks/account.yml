@@ -46,6 +46,9 @@
 - name: Manage account command links
   ansible.builtin.import_tasks: account-links.yml
 
+- name: Remove what tools and Herdr integrations taken off their lists left in the account
+  ansible.builtin.import_tasks: account-remove.yml
+
 - name: Verify the Core login
   ansible.builtin.import_tasks: core-login.yml
   vars:

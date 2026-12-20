@@ -1,6 +1,6 @@
 # coding_agent_updates
 
-Coding-agent CLIs (Claude Code, Codex, Cursor Agent, OpenCode) that follow a vendor release channel on a
+Coding-agent CLIs (Claude Code, Codex, Cursor Agent; OpenCode on request) that follow a vendor release channel on a
 timer, for listed accounts, without restarting a running session. The alternative to the pinned CLIs of
 `agent_workstation`: a project that accepts channel updates for its coding agents uses this role, and
 `agent_workstation_coding_cli_mode: external` there.
@@ -14,7 +14,7 @@ CLIs on the account's `PATH`).
 | Tasks | Effect |
 |---|---|
 | `main` | Installs the updater, its service and timer, one wrapper per command and the account links; runs the first update when none succeeded yet. Idempotent; asserts inputs, platform and unprivileged accounts first. |
-| `check` | Read-only. Managed files root-owned and equal to the role's templates, timer enabled and active, last run successful with no failed CLI, a current selection per CLI, each account's links on the wrappers and each command runnable as the account; one assert lists every failed control. Reports, without failing, the version directories per CLI under `coding_agent_updates_root`. |
+| `check` | Read-only. Nothing remains of a CLI taken off `coding_agent_updates_tools`. Managed files root-owned and equal to the role's templates, timer enabled and active, last run successful with no failed CLI, a current selection per CLI, each account's links on the wrappers and each command runnable as the account; one assert lists every failed control. Reports, without failing, the version directories per CLI under `coding_agent_updates_root`. |
 
 ## How an update runs
 
@@ -51,12 +51,31 @@ Only real directories directly under the root are touched, never through a link,
 removal that fails is reported on stderr, does not change the run's result or stop the other removals, and is
 retried on the next run.
 
+## Removing a CLI
+
+A CLI taken off `coding_agent_updates_tools` is removed on the next apply, also when its entry is gone from
+`coding_agent_updates_sources`: first each account's `~/.local/bin` link to its wrapper (a link pointing anywhere
+else, or a file, stays), then its wrappers, `current/<tool>`, its `<tool>.tsv` record in
+`coding_agent_updates_state_dir` and every `<tool>-<version>` directory under `coding_agent_updates_root`. A
+session already running keeps its open binary until it ends. A command another enabled CLI also links stays. The
+check fails while any of these remains.
+
+## OpenCode
+
+OpenCode is supported but not installed by default. OpenCode 2.x starts a background server per account
+(`opencode serve --service`) on the fixed address `127.0.0.1:49374`, without authentication. On a host with
+several coding accounts the first account's server answers every other account, which can then drive it and act as
+that account, and the other accounts cannot start their own. Add `opencode` to `coding_agent_updates_tools` only on
+a host with a single coding account, until each account can have a server only it reaches. Removing it from the list
+on a host where it ran removes the CLI; a server that is still running stops when its account ends it or the host
+restarts.
+
 ## Variables
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `coding_agent_updates_accounts` | `[]` (required) | Accounts whose `~/.local/bin` links to the wrappers; they must exist and hold no sudo rights |
-| `coding_agent_updates_tools` | `[claude_code, codex, cursor_agent, opencode]` | CLIs kept current: keys of `coding_agent_updates_sources` |
+| `coding_agent_updates_tools` | `[claude_code, codex, cursor_agent]` | CLIs kept current: keys of `coding_agent_updates_sources`. `opencode` is supported but off by default ([OpenCode](#opencode)); a CLI taken off the list is removed ([Removing a CLI](#removing-a-cli)) |
 | `coding_agent_updates_channel` | `stable` | `stable` or `latest` (selects the Claude Code repository channel; see the table above for the others) |
 | `coding_agent_updates_interval_hours` | `4` | A divisor of 24 |
 | `coding_agent_updates_randomized_delay` | `"0"` | systemd `RandomizedDelaySec` |

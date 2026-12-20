@@ -46,12 +46,15 @@ agent_workstation_default_credential_scopes:
 
 # A coding account that is root or can run sudo always stops the run; no variable turns this off.
 
-# Select herdr (TUI), herdr_core (hc), both or neither. Core is opt-in.
+# Select herdr (TUI), herdr_core (hc), both or neither. Core is opt-in. A tool taken off this list is removed on the
+# next apply: its version directories, wrappers and the command links that point at them.
+# OpenCode is off by default: its 2.x background server listens on one fixed loopback port without
+# authentication, so on a host with several accounts one account's server answers, and acts for, every other
+# account. Add opencode only on a host with a single coding account.
 agent_workstation_enabled_tools:
   - claude_code
   - codex
   - cursor_agent
-  - opencode
   - herdr
   - fresh
   - lazygit
@@ -212,11 +215,12 @@ agent_workstation_herdr_rootless_docker: true
 agent_workstation_herdr_environment_files:
   - "{{ dev_workstation_config_dir | default('/etc/dev-workstation') }}/toolchain.env"
 # Runtimes whose Herdr integration is installed. pinned mode: each needs its CLI enabled above; external mode:
-# each needs its CLI on the account's PATH.
+# each needs its CLI on the account's PATH, and the default follows coding_agent_updates_tools where a project sets
+# it. An integration taken off this list is uninstalled from every account (herdr integration uninstall).
 agent_workstation_herdr_integrations: >-
   {{ (agent_workstation__herdr_runtime_tools | dict2items
-      | selectattr('value', 'in', agent_workstation__coding_tools if agent_workstation_coding_cli_mode == 'external'
-                   else agent_workstation_enabled_tools)
+      | selectattr('value', 'in', (coding_agent_updates_tools | default(agent_workstation__external_default_tools))
+                                  if agent_workstation_coding_cli_mode == 'external' else agent_workstation_enabled_tools)
       | map(attribute='key') | list) if 'herdr' in agent_workstation_enabled_tools else [] }}
 # Written only when ~/.config/herdr/config.toml is absent; existing settings are preserved.
 agent_workstation_herdr_config: |
