@@ -112,7 +112,8 @@ agent_workstation__removed_dirs: >-
   {%-   set _ = out.extend(names | select('match', '^' ~ (name | regex_escape) ~ '-[0-9][0-9A-Za-z.+-]*$') | list) -%}
   {%- endfor -%}
   {{ out }}
-# First line of the Herdr unit this role writes (templates/herdr.service.j2): only that unit is removed with Herdr.
+# First line of the Herdr unit this role writes (templates/herdr.service.j2 renders it from here): only a unit that
+# starts with it is removed with Herdr.
 agent_workstation__herdr_unit_marker: "# Managed by the agent_workstation role; local edits are overwritten."
 # Herdr integrations not on agent_workstation_herdr_integrations: uninstalled where Herdr reports them installed.
 agent_workstation__removed_integrations: >-
