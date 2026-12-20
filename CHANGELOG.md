@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
 ### Changed
 
 - Every coding account logs in over SSH as itself, on every host, with keys only root can change. `host_base` lists each `dev_workstation` account in `AllowUsers` and has sshd read its keys (its `authorized_keys`, else `host_base_admin_keys`) only from the root-owned `/etc/ssh/authorized_keys/<name>`, never from the account's home, so a process running as the account can no longer add a key. The next apply moves an existing host without a manual step or a moment without login; a key that sits only in the account's own `~/.ssh/authorized_keys` stops working ([decision 0007](decisions/0007-one-login-route-for-coding-accounts.md)).
