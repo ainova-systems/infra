@@ -23,9 +23,19 @@ test('reads a manifest with class defaults, groups, hooks, secrets and targets',
   assert.deepEqual(dev.before[0], { role: 'local_gateway', tasksFrom: 'preflight', tags: ['always'] });
   assert.deepEqual(dev.before[1]!.tags, ['local_gateway', 'container_engine']);
   assert.deepEqual(manifest.connect, [
-    { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true, ui: [] },
-    { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false, ui: [] },
+    { name: 'demo1', host: 'demo-dev-01', account: 'coder', ui: [] },
+    { name: 'demo2', host: 'demo-dev-01', account: 'other', ui: [] },
   ]);
+});
+
+test('a leftover direct key still parses and is marked for infra validate', () => {
+  const raw = base();
+  Object.assign((raw.connect as Record<string, Record<string, unknown>>).demo1!, { direct: true });
+  Object.assign((raw.connect as Record<string, Record<string, unknown>>).demo2!, { direct: false });
+  const manifest = parseManifest(raw);
+  assert.deepEqual(manifest.connect.map((target) => target.leftoverDirect), [true, true]);
+  Object.assign((raw.connect as Record<string, Record<string, unknown>>).demo1!, { direct: 'yes' });
+  assert.throws(() => parseManifest(raw), /connect\.demo1\.direct: must be true or false/);
 });
 
 type Targets = Record<string, Record<string, unknown>>;
@@ -39,7 +49,6 @@ test('a connect target names its loopback UIs and the command that opens them', 
     name: 'demo2',
     host: 'demo-dev-01',
     account: 'other',
-    direct: false,
     ui: [
       { name: 'gatus', port: 5380 },
       { name: 'app', port: 5080 },

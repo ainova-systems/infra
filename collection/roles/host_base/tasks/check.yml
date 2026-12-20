@@ -69,6 +69,93 @@
 
 # Whether sshd comes back after a reboot: one of its units starts at boot, and the service does not require a
 # masked socket (systemd then refuses to start it).
+# Per coding account: where sshd reads its keys and whether AllowUsers lists it, as sshd itself decides for that account.
+- name: Read the effective sshd configuration of each coding account
+  ansible.builtin.command:
+    argv: [sshd, -T, -C, "user={{ item.name }},host=localhost,addr=127.0.0.1"]
+  loop: "{{ host_base__coding }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: host_base__coding_sshd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the coding accounts
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item.name }}"]
+  loop: "{{ host_base__coding }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: host_base__coding_getent
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Every path sshd reads the account's keys from (%u, %U and %h expanded, a relative path under the home), probed as
+# the account: the path, or the nearest existing directory above it, being writable means the account could add a
+# key. An account that does not exist yet cannot write anything and is not probed.
+- name: List the authorized keys paths each coding account could write
+  ansible.builtin.command:
+    argv: "{{ ['runuser', '-u', item.name, '--', 'sh', '-c', host_base__writable_probe, 'probe'] + host_base__account_paths }}"
+    expand_argument_vars: false
+  vars:
+    host_base__account_sshd: "{{ host_base__coding_sshd.results | selectattr('item.name', 'equalto', item.name) | first }}"
+    host_base__account_entry: >-
+      {{ (host_base__coding_getent.results | selectattr('item.name', 'equalto', item.name) | first).stdout.split(':') }}
+    host_base__account_paths: >-
+      {%- set out = [] -%}
+      {%- for line in host_base__account_sshd.stdout_lines if line.startswith('authorizedkeysfile ') -%}
+      {%-   for token in line.split()[1:] if token != 'none' -%}
+      {%-     set path = token | replace('%u', item.name) | replace('%U', host_base__account_entry[2])
+                         | replace('%h', host_base__account_entry[5]) | replace('%%', '%') -%}
+      {%-     set _ = out.append(path if path.startswith('/') else host_base__account_entry[5] ~ '/' ~ path) -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ out }}
+  loop: "{{ host_base__coding }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: host_base__coding_writable
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - (host_base__coding_getent.results | selectattr('item.name', 'equalto', item.name) | first).rc == 0
+    - (host_base__coding_sshd.results | selectattr('item.name', 'equalto', item.name) | first).rc == 0
+
+- name: Read the directory of the coding accounts' login keys
+  ansible.builtin.stat:
+    path: "{{ host_base__coding_keys_dir }}"
+    follow: false
+    get_checksum: false
+  register: host_base__coding_dir_stat
+
+- name: Read the login key file of each coding account
+  ansible.builtin.stat:
+    path: "{{ host_base__coding_keys_dir }}/{{ item.name }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ host_base__coding }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: host_base__coding_file_stat
+
+# Root-owned file in a root-owned directory, read only when it is a regular file, bounded like every key read.
+- name: Read the login keys of each coding account
+  ansible.builtin.command:
+    argv: [timeout, "10", head, -c, "65536", --, "{{ host_base__coding_keys_dir }}/{{ item.item.name }}"]
+  loop: "{{ host_base__coding_file_stat.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  register: host_base__coding_file
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - item.stat.isreg | default(false)
+    - not item.stat.islnk
+
 - name: Read the SSH units' boot state
   ansible.builtin.command:
     argv: [systemctl, is-enabled, ssh.service, ssh.socket]
@@ -185,8 +272,9 @@
       - host_base__failures | length == 0
     fail_msg: "host_base FAILED: {{ host_base__failures | join('; ') }}"
     success_msg: >-
-      host_base OK: admin {{ host_base__admin_names | join(', ') }}, key-only SSH on {{ host_base_ssh_port }}, firewall
-      default deny, updates and time sync
+      host_base OK: admin {{ host_base__admin_names | join(', ') }}, key-only SSH on {{ host_base_ssh_port }}{{
+      (', coding accounts ' ~ host_base__coding_names | join(', ') ~ ' with root-owned login keys')
+      if host_base__coding_names | length > 0 else '' }}, firewall default deny, updates and time sync
   vars:
     # Per admin account: missing account, a keys file that is no regular file, larger than the read or unreadable as
     # the account, missing declared key, undeclared key (exclusive), absent from AllowUsers.
@@ -239,6 +327,7 @@
     host_base__failures: >-
       {{
         host_base__admin_failures
+        + host_base__coding_failures
         + ([] if ((host_base__sudoers.rc == 0 and host_base__sudoers.stdout == host_base__sudoers_content | trim)
                   if host_base_admin_sudo_nopasswd | bool else host_base__sudoers.rc != 0)
            else ['admin sudoers file does not grant exactly the declared admins'])

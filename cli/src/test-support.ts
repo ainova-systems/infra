@@ -55,7 +55,7 @@ hosts:
     groups: [backups]
     secrets: [DEMO_TOKEN, { name: DEMO_BACKUP_KEY, runs: [check] }]
 connect:
-  demo1: { host: demo-dev-01, account: coder, direct: true }
+  demo1: { host: demo-dev-01, account: coder }
   demo2: { host: demo-dev-01, account: other }
 `;
 

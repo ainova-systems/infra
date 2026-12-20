@@ -7,12 +7,37 @@ import { browserRefusal, connect, posixQuote, processes, remoteCommand, remoteSc
 import { loadProject } from './manifest.ts';
 import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
 
-const direct = { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true, ui: [] };
-const viaAdmin = { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false, ui: [] };
+test('every action runs in the account login shell, never through the admin and sudo', () => {
+  assert.equal(remoteCommand('cd ~/work && exec herdr'), "bash -lc 'cd ~/work && exec herdr'");
+});
 
-test('a direct target runs in the account login shell; another goes through the admin with sudo', () => {
-  assert.equal(remoteCommand(direct, 'cd ~/work && exec herdr'), "bash -lc 'cd ~/work && exec herdr'");
-  assert.equal(remoteCommand(viaAdmin, 'cd ~/work && exec herdr'), "sudo -n -iu other -- bash -c 'cd ~/work && exec herdr'");
+test('connect logs in as the target account itself for every action', async () => {
+  const fixture = fixtureProject();
+  try {
+    const project = loadProject(fixture.root);
+    for (const target of project.manifest.connect) {
+      for (const action of ['connect', 'shell', 'repos', 'check'] as const) {
+        const seen: string[][] = [];
+        const original = processes.ssh;
+        processes.ssh = (args) => {
+          seen.push(args);
+          const child = new EventEmitter() as ChildProcess;
+          setTimeout(() => child.emit('close', 0), 0);
+          return child;
+        };
+        try {
+          assert.equal(await connect(project, target, action, {}), 0);
+        } finally {
+          processes.ssh = original;
+        }
+        const args = seen[0]!;
+        assert.ok(args.includes(`${target.account}@10.0.0.5`), args.join(' '));
+        assert.ok(!args.some((arg) => /sudo|admin@/.test(arg)), args.join(' '));
+      }
+    }
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 test('remote scripts carry no $name a login shell would expand first', () => {
@@ -74,7 +99,7 @@ async function listen(port: number): Promise<Server> {
   return server;
 }
 
-/** A project whose target demo2 (through the admin) and demo3 (a host without an address) declare UIs. */
+/** A project whose target demo2 and demo3 (a host without an address) declare UIs. */
 function uiProject(port: number, statusPort = 1) {
   return fixtureProject({
     'infra.yaml': MANIFEST_TEXT.replace(
@@ -175,7 +200,7 @@ test('a UI opens the tunnel of the web action and the browser once the local por
       const args = seen.ssh[0]!;
       assert.deepEqual(args.slice(0, 6), ['-N', '-T', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`]);
       assert.ok(args.includes('StrictHostKeyChecking=yes') && args.includes('BatchMode=yes'), args.join(' '));
-      assert.deepEqual(args.slice(-1), ['admin@10.0.0.5']);
+      assert.deepEqual(args.slice(-1), ['other@10.0.0.5']);
       assert.equal(args[args.indexOf('-p') + 1], '2222');
     });
     // A tunnel that ends before it listens returns ssh's code and opens nothing.

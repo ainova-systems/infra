@@ -9,10 +9,10 @@
 #   workspace          absolute directory inside the account's home, created and owned by the account; the
 #                      role never assumes a repository in it and never clones one
 #   workspace_mode     0700 | 0750; default 0750
-#   authorized_keys    public keys (<type> <body> [comment]) allowed to log in as the account; when set, the
-#                      role owns ~/.ssh/authorized_keys exactly (0600, ~/.ssh 0700; [] empties it); when the
-#                      key is absent the file is never touched. SSH login also needs the account in
-#                      host_base_ssh_extra_users.
+#   authorized_keys    public keys (<type> <body> [comment]) the account logs in with over SSH; default
+#                      host_base_admin_keys, [] allows no key. host_base writes them to the root-owned
+#                      /etc/ssh/authorized_keys/<name> and lists the account in AllowUsers; sshd never reads
+#                      ~/.ssh/authorized_keys of a coding account, and this role never writes it.
 #   dotnet_tools       [{name, version}] for this account only, merged by name over dev_workstation_dotnet_tools:
 #                      an entry replaces the global entry of the same name for this account, the others are added
 #   gh_scope           github scope whose token the gh wrapper hands to gh; default the account's github.com

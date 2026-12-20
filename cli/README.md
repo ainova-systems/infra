@@ -46,8 +46,8 @@ hosts:
     before: [{ role: my_role, tasks_from: preflight }]               # pre_tasks, tags [always] by default
     after: [{ role: my_role, tasks_from: postflight, tags: [my_role] }]
 connect:
-  shop1: { host: shop-dev-01, account: coder, direct: true }   # direct: the account takes the operator key
-  shop2: { host: shop-dev-01, account: helper }                # else: the admin, then sudo -iu helper
+  shop1: { host: shop-dev-01, account: coder }    # a coding account of the host: connect logs in as it
+  shop2: { host: shop-dev-01, account: helper }
   ops:
     host: shop-staging-01
     account: viewer
@@ -66,6 +66,12 @@ A connect target's `ui` names loopback UIs of its host. A UI name is lowercase k
 from 1 to 65535; two hosts never share a UI port in one manifest, because the local port is the same as the host's.
 `command` needs `ui`, is lowercase kebab-case, is never `dev`, `ui` or `infra`, and names one target. Both keys are
 optional: a manifest without them reads as before, so `contract` stays 1.
+
+A target's `account` is a coding account of its host (`dev_workstation_accounts`). Every action logs in as that
+account with the operator's key, which `host_base` accepts for it from a root-owned key file
+([host_base › Coding accounts](../collection/roles/host_base/README.md#coding-accounts)); the admin is for `check`,
+`plan`, `apply` and `infra ssh`. A `direct` key left from earlier releases still parses and changes nothing:
+`infra validate` reports it, and removing it is the whole migration.
 
 ## The operator env file
 
@@ -98,7 +104,7 @@ the variables, never per operator.
 | `infra run <playbook> <host>` | one of the project's own playbooks, top level of its Ansible directory |
 | `infra trust <host> [SHA256:<fingerprint>]` | records the ed25519 key the host presents, for Ansible and the operator's ssh, and prints its fingerprint; an unchanged key writes nothing, and a changed key is replaced with a warning naming the old and the new fingerprint (below); with a fingerprint, any other key is refused and nothing is written |
 | `infra ssh <host> [-- <command>]` | the admin account |
-| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code] [--project <p>]` | the coding account of a dev host; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH (direct targets); the target is the current project's, else the one linked project's that declares it, and `--project` takes only that project's |
+| `infra connect <target> [connect\|shell\|files\|git\|agents\|repos\|updates\|check\|web <port>\|ui [<ui>]\|code] [--project <p>]` | logs in as the target's coding account; `web` tunnels a loopback port, `ui` lists the target's UIs or opens one (below), `code` opens VS Code Remote SSH as the account; the target is the current project's, else the one linked project's that declares it, and `--project` takes only that project's |
 | `infra ui [<ui>] [--target <t>]` | every UI of this project and the linked ones, with its target and URL, or opens one: the current project's first, and a name two targets declare needs `--target` |
 | `infra link`, `infra unlink [<project>]` | makes the project's targets work from any directory |
 | `infra setup` | links the project and keeps marked functions in both PowerShell profiles on Windows: `dev` (`dev <target>` is `infra connect <target>`), `ui` (`infra ui`) and each target's `command` (`infra connect <target> ui --project <project>`, so it opens its own project's UIs from any directory); a re-run rewrites them and removes the project's commands `infra.yaml` no longer names; replaces the per-repository installers' blocks, never an unmanaged definition of these names |
@@ -178,7 +184,8 @@ that is not theirs, or a word after the host or playbook) to `ansible-playbook`.
   declared in `env.values` and read as `infra_env.<NAME>`. No variable sets connection values or `host_status`, or
   uses `playbook_dir` or `inventory_dir` (`infra_project_root` is the project root).
 - The env example exists and both env files keep the contract; the live file is ignored by Git.
-- A direct connect target's account declares `authorized_keys`.
+- A connect target's account is in its host's `dev_workstation_accounts` when its `host_vars` list them. A leftover
+  `direct` key, and a `host_base_ssh_extra_users` entry naming a coding account, are reported as warnings to remove.
 
 ## Variables the CLI sets
 

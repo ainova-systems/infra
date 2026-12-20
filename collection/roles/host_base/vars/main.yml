@@ -10,7 +10,99 @@ host_base__admins: >-
   {%- endfor -%}
   {{ admins }}
 host_base__admin_names: "{{ host_base__admins | map(attribute='name') | list }}"
-host_base__ssh_users: "{{ host_base__admin_names + host_base_ssh_extra_users }}"
+# Every coding account with its login keys (host_base_admin_keys when it declares none).
+host_base__coding: >-
+  {%- set accounts = [] -%}
+  {%- for account in host_base_coding_accounts -%}
+  {%-   set _ = accounts.append({'name': account.name,
+                                 'keys': account['authorized_keys'] if 'authorized_keys' in account else host_base_admin_keys}) -%}
+  {%- endfor -%}
+  {{ accounts }}
+host_base__coding_names: "{{ host_base__coding | map(attribute='name') | list }}"
+host_base__ssh_users: "{{ (host_base__admin_names + host_base__coding_names + host_base_ssh_extra_users) | unique | list }}"
+# Root-owned keys of the coding accounts, one file per account named after it; sshd reads nothing else for them.
+host_base__coding_keys_dir: /etc/ssh/authorized_keys
+host_base__coding_keys_file: "{{ host_base__coding_keys_dir }}/%u"
+# The content of each account's key file: its keys, one per line.
+host_base__coding_files: >-
+  {%- set newline = '\n' -%}
+  {%- set files = {} -%}
+  {%- for account in host_base__coding -%}
+  {%-   set _ = files.update({account.name: account['keys'] | map('regex_replace', '$', newline) | join}) -%}
+  {%- endfor -%}
+  {{ files }}
+# The Match User block ssh_hardening writes: the coding accounts read their keys from the root-owned files only.
+host_base__match_user: >-
+  {{ [{'user': host_base__coding_names | join(','), 'rules': ['AuthorizedKeysFile ' ~ host_base__coding_keys_file]}]
+     if host_base__coding_names | length > 0 else [] }}
+# sshd is reloaded, never restarted: this role records the configuration it last reloaded, and reloads when the
+# files ssh_hardening writes differ from it.
+host_base__state_dir: /var/lib/host-base
+host_base__sshd_files: [/etc/ssh/sshd_config, /etc/ssh/revoked_keys, /etc/ssh/moduli]
+host_base__sshd_digest: >-
+  {{ host_base__sshd_stat.results | map(attribute='stat') | map(attribute='checksum', default='absent') | join(' ') }}
+# Check (tasks/check.yml): prints every path of its arguments the running account could write, that path itself
+# or the nearest existing directory above it, so a key file the account could create or replace is named too.
+host_base__writable_probe: |
+  for path in "$@"; do
+    current=$path
+    while :; do
+      if [ -e "$current" ] || [ -L "$current" ]; then
+        if [ -w "$current" ]; then echo "$current"; break; fi
+      fi
+      [ "$current" = / ] && break
+      current=$(dirname -- "$current")
+    done
+  done
+# Check, per coding account: sshd reads its keys only from its root-owned file, which no path the account can write
+# replaces, which root owns with mode 0644 in a root:root 0755 directory and which holds exactly the declared keys;
+# and AllowUsers lists the account. Read from the registered probes of tasks/check.yml.
+host_base__coding_failures: >-
+  {%- set out = [] -%}
+  {%- set dir = host_base__coding_dir_stat.stat | default({}) -%}
+  {%- if host_base__coding | length > 0
+        and not (dir.isdir | default(false) and not dir.islnk | default(true) and dir.pw_name | default('') == 'root'
+                 and dir.gr_name | default('') == 'root' and dir.mode | default('') == '0755') -%}
+  {%-   set _ = out.append(host_base__coding_keys_dir ~ ' is not a root:root 0755 directory') -%}
+  {%- endif -%}
+  {%- for account in host_base__coding -%}
+  {%-   set file = host_base__coding_keys_dir ~ '/' ~ account.name -%}
+  {%-   set sshd = host_base__coding_sshd.results | selectattr('item.name', 'equalto', account.name) | first | default({}) -%}
+  {%-   set fstat = host_base__coding_file_stat.results | selectattr('item.name', 'equalto', account.name)
+                    | map(attribute='stat') | first | default({}) -%}
+  {%-   set read = host_base__coding_file.results | default([]) | selectattr('item.item.name', 'equalto', account.name)
+                   | first | default({}) -%}
+  {%-   set writable = host_base__coding_writable.results | default([]) | selectattr('item.name', 'equalto', account.name)
+                       | first | default({}) -%}
+  {%-   if sshd.rc | default(1) != 0 -%}
+  {%-     set _ = out.append('sshd -T failed for ' ~ account.name) -%}
+  {%-   else -%}
+  {%-     if sshd.stdout is not search('(?m)^authorizedkeysfile ' ~ (host_base__coding_keys_file | regex_escape) ~ '$') -%}
+  {%-       set _ = out.append(account.name ~ ' authorized keys are not read from ' ~ file ~ ' alone') -%}
+  {%-     endif -%}
+  {%-     if sshd.stdout is not search('(?m)^allowusers(\s\S+)*\s' ~ (account.name | regex_escape) ~ '(\s|$)') -%}
+  {%-       set _ = out.append('sshd AllowUsers lacks ' ~ account.name) -%}
+  {%-     endif -%}
+  {%-   endif -%}
+  {%-   if writable.stdout | default('') | trim | length > 0 -%}
+  {%-     set _ = out.append(account.name ~ ' can write its authorized keys path: '
+                             ~ writable.stdout_lines | select | unique | join(', ')) -%}
+  {%-   elif writable.rc | default(0) != 0 -%}
+  {%-     set _ = out.append('the authorized keys paths of ' ~ account.name ~ ' could not be probed as the account') -%}
+  {%-   endif -%}
+  {%-   if not (fstat.isreg | default(false) and not fstat.islnk | default(true)) -%}
+  {%-     set _ = out.append(file ~ ' is not a regular file') -%}
+  {%-   else -%}
+  {%-     if fstat.pw_name | default('') != 'root' or fstat.gr_name | default('') != 'root' or fstat.mode | default('') != '0644' -%}
+  {%-       set _ = out.append(file ~ ' is not root:root 0644') -%}
+  {%-     endif -%}
+  {%-     if read.rc | default(1) != 0 or fstat.size | default(-1) != host_base__coding_files[account.name] | length
+            or read.stdout_lines | default([]) != account['keys'] -%}
+  {%-       set _ = out.append(file ~ ' differs from the declared keys of ' ~ account.name) -%}
+  {%-     endif -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ out }}
 # The sudo grant: one line per admin account.
 host_base__sudoers_content: "{{ host_base__admin_names | map('regex_replace', '$', ' ALL=(ALL:ALL) NOPASSWD: ALL') | join('\n') }}\n"
 host_base__ssh_rules: >-

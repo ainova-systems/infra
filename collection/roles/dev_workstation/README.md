@@ -1,6 +1,6 @@
 # dev_workstation
 
-Per coding account: the account itself, its workspace and SSH login keys, Git identity, a pinned development
+Per coding account: the account itself, its workspace, Git identity, a pinned development
 toolchain, GitHub CLI with a scope-token wrapper, Intelligence CLI with its update timer, and per-scope Git
 credentials for any HTTPS forge.
 
@@ -36,7 +36,7 @@ No collection beyond `ansible.builtin`.
 |---|---|---|
 | Accounts | One account per `dev_workstation_accounts` entry, home mode `home_mode` or `dev_workstation_home_mode` (0700 or 0750) | - |
 | Workspace | Optional `workspace` inside the home, created by the account, mode `workspace_mode` (0750 default, or 0700); no repository is assumed or cloned | per account |
-| SSH login keys | Optional `authorized_keys`: `~/.ssh/authorized_keys` holds exactly them (0600, `~/.ssh` 0700); without the key the file is never touched. Login also needs `host_base_ssh_extra_users` | per account |
+| SSH login | Every account logs in over SSH as itself. `host_base` writes its `authorized_keys` (default `host_base_admin_keys`) to the root-owned `/etc/ssh/authorized_keys/<name>` and lists it in `AllowUsers`; sshd never reads the account's own `~/.ssh/authorized_keys`, and this role never writes it ([host_base](../host_base/README.md#coding-accounts)) | per account |
 | Git identity | `user.name`, `user.email` in the account's global Git config | per account |
 | .NET | SDKs side by side under `dev_workstation_dotnet_root`, SHA-512 verified; `/usr/local/bin/dotnet` | `dev_workstation_dotnet_sdks` |
 | .NET tools | Installed into each account's own `~/.dotnet/tools`; an account's `dotnet_tools` entry replaces the global entry of the same name for it and adds the others | `dev_workstation_dotnet_tools`, per-account `dotnet_tools` |
@@ -200,11 +200,8 @@ root-owned; signing keys match the pinned fingerprints; extra packages are insta
 pins; Node.js and GitHub CLI are the pinned held packages (the check reports the installed gh version and whether
 it is held, and fails when it is not the pin or not held); Corepack, the SDK set and the Intelligence CLI meet
 the pins; every shared .NET framework has its base runtime; the update timer is in the declared state; and per
-account: home mode, workspace (owned, mode, inside the home, no link), exactly the declared authorized keys,
-preflight clean, scope file current, Git identity and helper routing per scope, `dotnet`, offline `pnpm`, the
-account's .NET tools, the system Intelligence CLI and the gh wrapper resolve. `authorized_keys` is read as the
-account, only when it is a regular file, for at most ten seconds and 64 KiB: a FIFO there fails the check
-instead of stalling it, and a file larger than 64 KiB fails it too.
+account: home mode, workspace (owned, mode, inside the home, no link), preflight clean, scope file current, Git identity and helper routing per scope, `dotnet`, offline `pnpm`, the
+account's .NET tools, the system Intelligence CLI and the gh wrapper resolve. The login keys are `host_base`'s check.
 
 Another file in `/etc/apt/sources.list.d` (or `/etc/apt/sources.list`) that names the NodeSource
 repository with another keyring stops the apply before any apt call and fails the check, naming the file: apt
