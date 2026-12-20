@@ -542,6 +542,35 @@
                 local_probes_deregister_call.stdout == 'compose image=ghcr.io/example-org/runner@sha256:' ~ 'a' * 64
                 ~ ' token=fixture last=--unattended'
             fail_msg: "{{ local_probes_deregister_call.stdout }}"
+
+        # Compose refuses on standard error and config.sh on standard output: a failure report quotes both.
+        - name: Write a stand-in Compose client that refuses
+          ansible.builtin.copy:
+            dest: "{{ local_probes_deregister_dir.path }}/docker"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              echo 'config.sh: the forge refused'
+              echo 'compose: service "runner" refers to undefined volume' >&2
+              exit 1
+
+        - name: Report a refused deregistration and registration
+          vars:
+            github_actions_runner_instance:
+              {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+            github_actions_runner__refresh_history:
+              rc: 0
+              stdout_lines:
+                - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            github_actions_runner_removal_token_env: LOCAL_PROBES_REMOVAL_TOKEN_UNSET
+            github_actions_runner__prompted_removal_token: fixture
+            github_actions_runner_registration_token_env: LOCAL_PROBES_REGISTRATION_TOKEN_UNSET
+            github_actions_runner__prompted_registration_token: fixture
+            github_actions_runner_scope_url: https://github.com/example-org
+          ansible.builtin.include_tasks: local-probes-runner-refusal.yml
+          loop: [deregister, register]
+          loop_control:
+            loop_var: local_probes_refused_step
       always:
         - name: Remove the deregistration scratch directory
           ansible.builtin.file:

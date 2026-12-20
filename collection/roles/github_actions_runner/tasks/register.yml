@@ -53,12 +53,14 @@
   failed_when: false
   no_log: true
 
-# config.sh prints no token; its tail names the forge's refusal (expired token, name taken, wrong scope).
+# config.sh prints no token; its standard output names the forge's refusal (expired token, name taken, wrong scope),
+# and Compose prints its own (a definition that does not parse, an image it cannot pull) on standard error.
 - name: Report a failed registration of {{ github_actions_runner__name }}
   ansible.builtin.fail:
     msg: >-
       Registration of {{ github_actions_runner__name }} failed (rc {{ github_actions_runner__registration.rc }}):
-      {{ (github_actions_runner__registration.stdout_lines | default([]))[-15:] | join(' | ') }}
+      {{ ((github_actions_runner__registration.stdout_lines | default([]))[-15:]
+          + (github_actions_runner__registration.stderr_lines | default([]))[-15:]) | select | join(' | ') }}
   when:
     - github_actions_runner__registration is not skipped
     - github_actions_runner__registration.rc != 0

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `github_actions_runner`: a failed registration or deregistration reports what the command printed on standard error as well as standard output, so a refusal from Compose no longer leaves the message empty after the colon.
+
 ## [0.6.0] - 2026-12-20
 
 ### Changed
