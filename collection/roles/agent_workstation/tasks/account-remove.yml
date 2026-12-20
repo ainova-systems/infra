@@ -22,6 +22,7 @@
         argv: ["{{ agent_workstation__home }}/.local/bin/herdr", integration, status]
       register: agent_workstation__integration_status
       changed_when: false
+      failed_when: false
       check_mode: false
 
     - name: Uninstall the integrations of {{ agent_workstation__account.name }}
@@ -51,11 +52,23 @@
   loop: "{{ agent_workstation__removed_account_links }}"
 
 # The console of a Herdr taken off the list keeps running until the account stops it; it no longer starts at boot.
+# Only the unit this role wrote (its first line names the role) and its boot link go; an account's own unit stays.
 - name: Remove the Herdr console unit of {{ agent_workstation__account.name }}
-  ansible.builtin.file:
-    path: "{{ agent_workstation__home }}/.config/systemd/user/{{ item }}"
-    state: absent
+  when: "'herdr' not in agent_workstation_enabled_tools"
   become: true
   become_user: "{{ agent_workstation__account.name }}"
-  loop: [default.target.wants/herdr.service, herdr.service]
-  when: "'herdr' not in agent_workstation_enabled_tools"
+  block:
+    - name: Read the Herdr unit header of {{ agent_workstation__account.name }}
+      ansible.builtin.command:
+        argv: [head, -n, "1", --, "{{ agent_workstation__home }}/.config/systemd/user/herdr.service"]
+      register: agent_workstation__herdr_unit_header
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Remove the role's Herdr unit and its boot link for {{ agent_workstation__account.name }}
+      ansible.builtin.file:
+        path: "{{ agent_workstation__home }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: [default.target.wants/herdr.service, herdr.service]
+      when: agent_workstation__herdr_unit_header.stdout == agent_workstation__herdr_unit_marker

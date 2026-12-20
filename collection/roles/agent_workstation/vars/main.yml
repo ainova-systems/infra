@@ -82,8 +82,9 @@ agent_workstation__herdr_runtime_commands:
 
 # The coding-agent CLIs; in external mode none of them may be enabled here.
 agent_workstation__coding_tools: [claude_code, codex, cursor_agent, opencode]
-# The coding-agent CLIs an external owner provides when the project does not name them: coding_agent_updates'
-# default list.
+# The coding-agent CLIs an external owner provides when the project does not name them. A restatement of
+# coding_agent_updates_tools' default (roles/coding_agent_updates/defaults/main.yml), which is authoritative; a local
+# probe asserts the two agree.
 agent_workstation__external_default_tools: [claude_code, codex, cursor_agent]
 
 # Tools with a source but not enabled: what this role installed for them is removed (tasks/remove.yml and
@@ -111,6 +112,8 @@ agent_workstation__removed_dirs: >-
   {%-   set _ = out.extend(names | select('match', '^' ~ (name | regex_escape) ~ '-[0-9][0-9A-Za-z.+-]*$') | list) -%}
   {%- endfor -%}
   {{ out }}
+# First line of the Herdr unit this role writes (templates/herdr.service.j2): only that unit is removed with Herdr.
+agent_workstation__herdr_unit_marker: "# Managed by the agent_workstation role; local edits are overwritten."
 # Herdr integrations not on agent_workstation_herdr_integrations: uninstalled where Herdr reports them installed.
 agent_workstation__removed_integrations: >-
   {{ agent_workstation__herdr_runtime_tools.keys() | reject('in', agent_workstation_herdr_integrations) | list }}

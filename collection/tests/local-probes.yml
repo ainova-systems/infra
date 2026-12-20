@@ -3472,6 +3472,7 @@
           - agent_workstation__removed_integrations == ['opencode']
           - agent_workstation__removed_tools | sort == ['herdr_core', 'opencode']
           - agent_workstation__removed_commands | map(attribute='command') | sort == ['hc', 'herdr-core', 'opencode']
+          - agent_workstation__external_default_tools == coding_agent_updates_tools
         fail_msg: >-
           derived {{ coding_agent_updates__removed }} / {{ agent_workstation_herdr_integrations }} /
           {{ agent_workstation__removed_tools }} / {{ agent_workstation__removed_commands }}
@@ -3607,7 +3608,8 @@
             content: |
               #!/bin/sh
               if [ "$1 $2" = "integration status" ]; then
-                printf '%s\n' 'claude: current (v13) (h)' 'opencode: current (v13) (h)' 'cursor: not installed (h)' 'kilo: current (v2) (h)'
+                if grep -qx opencode "${0%/*}/uninstalled" 2>/dev/null; then state='not installed'; else state='current (v13)'; fi
+                printf '%s\n' 'claude: current (v13) (h)' "opencode: $state (h)" 'cursor: not installed (h)' 'kilo: current (v2) (h)'
               elif [ "$1 $2" = "integration uninstall" ]; then
                 echo "$3" >> "${0%/*}/uninstalled"
               fi
@@ -3642,13 +3644,13 @@
             dest: "{{ local_probes_home }}/.local/bin/opencode"
             state: link
 
-        - name: Run the agent_workstation account removal
-          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-remove.yml
+        - name: Run the agent_workstation account and root removals twice
+          ansible.builtin.include_tasks: "../roles/agent_workstation/tasks/{{ local_probes_removal_round }}.yml"
           vars:
             agent_workstation__account: {name: "{{ local_probes_removal_owner.stdout }}"}
-
-        - name: Run the agent_workstation root removal
-          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/remove.yml
+          loop: [account-remove, remove, account-remove, remove]
+          loop_control:
+            loop_var: local_probes_removal_round
 
         - name: Read what remains
           ansible.builtin.command:
@@ -3690,6 +3692,57 @@
               - pinned/tools/codex-0.164.0
               - pinned-bin
               - pinned-bin/codex
+
+        - name: Create the user unit directories of two homes
+          ansible.builtin.file:
+            path: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/default.target.wants"
+            state: directory
+            mode: "0700"
+          loop: [home, own]
+
+        - name: Write the role's Herdr unit in one home and an account's own unit in the other
+          ansible.builtin.copy:
+            dest: "{{ local_probes_scratch }}/{{ item.path }}"
+            content: "{{ item.content }}\n[Unit]\n"
+            mode: "0600"
+          loop:
+            - {path: home/.config/systemd/user/herdr.service, content: "{{ agent_workstation__herdr_unit_marker }}"}
+            - {path: own/.config/systemd/user/herdr.service, content: "# my own Herdr"}
+
+        - name: Link both units at boot
+          ansible.builtin.file:
+            src: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/herdr.service"
+            dest: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/default.target.wants/herdr.service"
+            state: link
+          loop: [home, own]
+
+        - name: Remove Herdr from both accounts
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-remove.yml
+          vars:
+            agent_workstation_enabled_tools: [codex]
+            agent_workstation__account: {name: "{{ local_probes_removal_owner.stdout }}"}
+            agent_workstation__home: "{{ local_probes_scratch }}/{{ local_probes_unit_home }}"
+          loop: [home, own]
+          loop_control:
+            loop_var: local_probes_unit_home
+
+        - name: Read the remaining units
+          ansible.builtin.command:
+            argv: [find, "{{ local_probes_scratch }}", -path, "*/systemd/user/*", -printf, '%P\n']
+          register: local_probes_units_left
+          changed_when: false
+
+        - name: Assert only the role's unit and its boot link went
+          ansible.builtin.assert:
+            that:
+              - local_probes_units_left.stdout_lines | sort == local_probes_units_expected
+            fail_msg: "left {{ local_probes_units_left.stdout_lines | sort }}"
+          vars:
+            local_probes_units_expected:
+              - home/.config/systemd/user/default.target.wants
+              - own/.config/systemd/user/default.target.wants
+              - own/.config/systemd/user/default.target.wants/herdr.service
+              - own/.config/systemd/user/herdr.service
       always:
         - name: Remove the scratch host
           ansible.builtin.file:

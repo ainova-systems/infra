@@ -107,6 +107,7 @@
         argv: ["{{ agent_workstation__check_home }}/.local/bin/herdr", integration, status]
       register: agent_workstation__integration_status
       changed_when: false
+      failed_when: false
       check_mode: false
 
     - name: Check removed Herdr integrations are uninstalled for {{ agent_workstation__check_name }}

@@ -44,11 +44,11 @@ integration (below), then the `~/.local/bin` links that point into `agent_workst
 `agent_workstation_wrapper_dir` (`hc` only beside a `herdr-core` link of this role, so an upstream Core install
 keeps both); then its wrappers, the `/usr/local/bin` links into this role and every `<tool>-<version>` directory
 under `agent_workstation_root/tools`. A link pointing anywhere else, such as `coding_agent_updates`' wrappers in
-`external` mode, and any file stay. Taking `herdr` off also removes the account's `herdr.service` unit and its
-boot link; a console that is running keeps running until the account stops it.
+`external` mode, and any file stay. Taking `herdr` off also removes the `herdr.service` unit this role wrote and its
+boot link (an account's own unit of that name stays); a console that is running keeps running until the account stops it.
 
 A runtime taken off `agent_workstation_herdr_integrations` is uninstalled with `herdr integration uninstall` in
-every account whose Herdr reports it installed. The check fails while a removed tool's directory, wrapper, system or
+every account whose Herdr reports it installed, also where the account installed it itself. The check fails while a removed tool's directory, wrapper, system or
 account link, or a removed integration remains.
 
 ## OpenCode
