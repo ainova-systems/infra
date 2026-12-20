@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { codingAccountsOf } from './accounts.ts';
 import { envProblems, readEnvFile } from './env.ts';
 import { lockProblems, readLock } from './lock.ts';
 import { CLASSES, MANIFEST, type Project } from './manifest.ts';
@@ -119,22 +120,15 @@ export function validateProject(project: Project): Findings {
     }
   }
 
-  // Connect targets: connect logs in as the account itself, which only a coding account of the host accepts.
+  // Connect targets: a coding account logs in as itself whatever direct says.
   for (const target of manifest.connect) {
     if (target.leftoverDirect) {
       warnings.push(`connect.${target.name}: direct is no longer read, since every coding account takes its own login; remove the key from ${MANIFEST}`);
     }
-    const accounts = varFiles(hostVarsDir, target.host).flatMap((file) => {
-      const value = topKeys(file).dev_workstation_accounts;
-      return Array.isArray(value) ? value : [];
-    });
-    if (accounts.length > 0 && !accounts.some((item) => isRecord(item) && item.name === target.account)) {
-      errors.push(`connect.${target.name}: ${target.account} is not in dev_workstation_accounts of host_vars/${target.host}; only a coding account takes a login`);
-    }
   }
 
   // An AllowUsers entry for a coding account follows from the account list now.
-  const coding = codingAccounts(project);
+  const coding = new Set(manifest.hosts.flatMap((host) => [...codingAccountsOf(project, host.id)]));
   for (const file of variableFiles) {
     const extra = topKeys(file).host_base_ssh_extra_users;
     const redundant = Array.isArray(extra) ? extra.filter((name) => typeof name === 'string' && coding.has(name)) : [];
@@ -144,16 +138,6 @@ export function validateProject(project: Project): Findings {
   }
 
   return { errors, warnings };
-}
-
-/** Every account name a dev_workstation_accounts list of the project's variables declares. */
-function codingAccounts(project: Project): Set<string> {
-  const files = [...yamlFiles(join(project.ansibleDir, 'group_vars')), ...yamlFiles(join(project.ansibleDir, 'host_vars'))];
-  const names = files.flatMap((file) => {
-    const value = topKeys(file).dev_workstation_accounts;
-    return Array.isArray(value) ? value.flatMap((item) => (isRecord(item) && typeof item.name === 'string' ? [item.name] : [])) : [];
-  });
-  return new Set(names);
 }
 
 /** The project's own playbooks: every YAML file at the top of its Ansible directory. */

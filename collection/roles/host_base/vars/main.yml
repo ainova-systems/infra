@@ -96,7 +96,7 @@ host_base__coding_failures: >-
   {%-     if fstat.pw_name | default('') != 'root' or fstat.gr_name | default('') != 'root' or fstat.mode | default('') != '0644' -%}
   {%-       set _ = out.append(file ~ ' is not root:root 0644') -%}
   {%-     endif -%}
-  {%-     if read.rc | default(1) != 0 or fstat.size | default(-1) != host_base__coding_files[account.name] | length
+  {%-     if read.rc | default(1) != 0 or fstat.checksum | default('') != host_base__coding_files[account.name] | hash('sha256')
             or read.stdout_lines | default([]) != account['keys'] -%}
   {%-       set _ = out.append(file ~ ' differs from the declared keys of ' ~ account.name) -%}
   {%-     endif -%}

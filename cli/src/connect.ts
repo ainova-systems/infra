@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { connection, IDENTITY_FILE, loadEnv } from './env.ts';
+import { codingAccountsOf } from './accounts.ts';
 import { findHost, MANIFEST, type ConnectTarget, type Project, type Ui } from './manifest.ts';
 import { InfraError, isRecord, isWindows, note, readYaml, toWindowsPath, warn } from './util.ts';
 
@@ -45,9 +46,12 @@ export function posixQuote(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The command ssh runs in the account's own login shell: every connect logs in as the account itself. */
-export function remoteCommand(script: string): string {
-  return `bash -lc ${posixQuote(script)}`;
+/**
+ * The command ssh runs: in a coding account's own login shell, since it logs in as itself; for another account (an
+ * operations host's viewer, which takes no login) through the admin with sudo.
+ */
+export function remoteCommand(script: string, viaAdmin?: string): string {
+  return viaAdmin === undefined ? `bash -lc ${posixQuote(script)}` : `sudo -n -iu ${viaAdmin} -- bash -c ${posixQuote(script)}`;
 }
 
 export interface Reach {
@@ -163,13 +167,14 @@ export interface ConnectOptions {
 }
 
 /**
- * Where connect logs in, from the address the operator env file names, and as whom: the target's account itself, which
- * host_base lets in with the operator's key. The admin stays for administration and is never a target.
+ * Where connect logs in, from the address the operator env file names, and as whom: a coding account of the host as
+ * itself, which host_base lets in with the operator's key; any other account takes no login, so the admin carries it.
  */
-function connectUser(project: Project, target: ConnectTarget): { reach: Reach; user: string } {
+function connectUser(project: Project, target: ConnectTarget): { reach: Reach; user: string; coding: boolean } {
   const reach = resolveReach(project, target.host);
   if (target.account === reach.admin) throw new InfraError('the admin account is not a connect target');
-  return { reach, user: target.account };
+  const coding = codingAccountsOf(project, target.host).has(target.account);
+  return { reach, user: coding ? target.account : reach.admin, coding };
 }
 
 /** ssh arguments of an HTTP tunnel from the operator's 127.0.0.1 to a loopback port of the host. */
@@ -182,7 +187,7 @@ export async function connect(project: Project, target: ConnectTarget, action: A
     if (options.port !== undefined || options.localPort !== undefined) throw new InfraError('port arguments belong to the web action');
     return options.ui === undefined ? listUis(target) : openUi(project, target, findUi(target, options.ui));
   }
-  const { reach, user } = connectUser(project, target);
+  const { reach, user, coding } = connectUser(project, target);
 
   if (action === 'web') {
     if (!options.port) throw new InfraError(`name the application port: infra connect ${target.name} web <port>`);
@@ -192,10 +197,13 @@ export async function connect(project: Project, target: ConnectTarget, action: A
   }
   if (options.port !== undefined || options.localPort !== undefined) throw new InfraError('port arguments belong to the web action');
 
-  if (action === 'code') return code(project, target, reach);
+  if (action === 'code') {
+    if (!coding) throw new InfraError(`${target.account} is not a coding account of ${target.host}: VS Code logs in as the account, which takes no login`);
+    return code(project, target, reach);
+  }
 
   const tty = INTERACTIVE.includes(action) ? '-tt' : '-T';
-  return ssh(reach, [tty, ...sshBase(reach, user), remoteCommand(remoteScript(action, target.account))]);
+  return ssh(reach, [tty, ...sshBase(reach, user), remoteCommand(remoteScript(action, target.account), coding ? undefined : target.account)]);
 }
 
 /** The local URL of a UI: its port, forwarded to the same port on 127.0.0.1. */

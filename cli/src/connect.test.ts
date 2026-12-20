@@ -3,19 +3,37 @@ import { spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { test } from 'node:test';
+import { codingAccountsOf } from './accounts.ts';
 import { browserRefusal, connect, posixQuote, processes, remoteCommand, remoteScript, resolveReach, sshConfigBlock } from './connect.ts';
 import { loadProject } from './manifest.ts';
 import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
 
-test('every action runs in the account login shell, never through the admin and sudo', () => {
+test('a coding account runs in its own login shell; another account through the admin with sudo', () => {
   assert.equal(remoteCommand('cd ~/work && exec herdr'), "bash -lc 'cd ~/work && exec herdr'");
+  assert.equal(remoteCommand('cd ~/work && exec herdr', 'viewer'), "sudo -n -iu viewer -- bash -c 'cd ~/work && exec herdr'");
 });
 
-test('connect logs in as the target account itself for every action', async () => {
+test('the coding accounts of a host: host_base_coding_accounts, else dev_workstation_accounts, host over group', () => {
+  const fixture = fixtureProject({
+    'ansible/group_vars/all.yml': 'host_base_admin_user: admin\ndev_workstation_accounts: [{ name: shared }]\n',
+    'ansible/host_vars/demo-staging-01.yml': 'host_base_coding_accounts: [{ name: ops }]\ndev_workstation_accounts: [{ name: dev }]\n',
+  });
+  try {
+    const project = loadProject(fixture.root);
+    assert.deepEqual([...codingAccountsOf(project, 'demo-dev-01')], ['coder', 'other']);
+    assert.deepEqual([...codingAccountsOf(project, 'demo-staging-01')], ['ops']);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a coding account logs in as itself for every action; another account through the admin', async () => {
   const fixture = fixtureProject();
   try {
     const project = loadProject(fixture.root);
-    for (const target of project.manifest.connect) {
+    const targets = [...project.manifest.connect, { name: 'ops', host: 'demo-dev-01', account: 'viewer', ui: [] }];
+    for (const target of targets) {
+      const coding = target.account !== 'viewer';
       for (const action of ['connect', 'shell', 'repos', 'check'] as const) {
         const seen: string[][] = [];
         const original = processes.ssh;
@@ -31,8 +49,13 @@ test('connect logs in as the target account itself for every action', async () =
           processes.ssh = original;
         }
         const args = seen[0]!;
-        assert.ok(args.includes(`${target.account}@10.0.0.5`), args.join(' '));
-        assert.ok(!args.some((arg) => /sudo|admin@/.test(arg)), args.join(' '));
+        if (coding) {
+          assert.ok(args.includes(`${target.account}@10.0.0.5`), args.join(' '));
+          assert.ok(!args.some((arg) => /sudo|admin@/.test(arg)), args.join(' '));
+        } else {
+          assert.ok(args.includes('admin@10.0.0.5'), args.join(' '));
+          assert.match(args.at(-1)!, /^sudo -n -iu viewer -- /);
+        }
       }
     }
   } finally {

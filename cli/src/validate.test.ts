@@ -70,13 +70,9 @@ test('a leftover direct key is reported with what to do, and changes nothing els
   assert.deepEqual(result.warnings, ['connect.demo1: direct is no longer read, since every coding account takes its own login; remove the key from infra.yaml']);
 });
 
-test('a connect target is a coding account of its host', () => {
-  const { errors } = findings({ 'ansible/host_vars/demo-dev-01.yml': 'dev_workstation_accounts:\n  - name: coder\n' });
-  assert.deepEqual(errors, ['connect.demo2: other is not in dev_workstation_accounts of host_vars/demo-dev-01; only a coding account takes a login']);
-});
-
 test('an AllowUsers entry for a coding account is reported as no longer needed', () => {
   const { errors, warnings } = findings({ 'ansible/group_vars/all.yml': 'host_base_admin_user: admin\nhost_base_ssh_extra_users: [deploy, coder]\n' });
+  // host_base_coding_accounts names them as well as dev_workstation_accounts does.
   assert.deepEqual(errors, []);
   assert.deepEqual(warnings, ['ansible/group_vars/all.yml: host_base_ssh_extra_users lists the coding account(s) coder, which log in without it; remove them']);
 });

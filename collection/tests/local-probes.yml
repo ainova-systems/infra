@@ -1771,16 +1771,22 @@
     # Fixtures as task variables: nothing in this play registers these probe results.
     - name: Assert the check controls of a coding account's login
       vars:
-        host_base_coding_accounts: [{name: coder}]
+        host_base_coding_accounts: "{{ item.accounts | default([{'name': 'coder'}]) }}"
         local_probes_sshd_ok: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha\nallowusers coder"
-        local_probes_file_ok: {isreg: true, islnk: false, pw_name: root, gr_name: root, mode: '0644', size: 56}
+        local_probes_file_ok:
+          isreg: true
+          islnk: false
+          pw_name: root
+          gr_name: root
+          mode: '0644'
+          checksum: "{{ host_base__coding_files['coder'] | hash('sha256') }}"
         host_base__coding_dir_stat: {stat: "{{ item.dir | default({'isdir': true, 'islnk': false, 'pw_name': 'root', 'gr_name': 'root', 'mode': '0755'}) }}"}
         host_base__coding_sshd:
           results: [{item: {name: coder}, rc: 0, stdout: "{{ item.sshd | default(local_probes_sshd_ok) }}"}]
         host_base__coding_file_stat:
           results: [{item: {name: coder}, stat: "{{ item.file | default(local_probes_file_ok) }}"}]
         host_base__coding_file:
-          results: [{item: {item: {name: coder}}, rc: 0, stdout_lines: "{{ item.keys_read | default(host_base_admin_keys) }}"}]
+          results: [{item: {item: {name: coder}}, rc: 0, stdout_lines: "{{ item.keys_read | default(host_base__coding[0]['keys']) }}"}]
         host_base__coding_writable:
           results: [{item: {name: coder}, rc: 0, stdout: "{{ item.writable | default('') }}", stdout_lines: "{{ (item.writable | default('')).split() }}"}]
       ansible.builtin.assert:
@@ -1789,6 +1795,9 @@
         fail_msg: "{{ item.case }}: {{ host_base__coding_failures }}"
       loop:
         - {case: conforming, failures: []}
+        - case: a key comment beyond ASCII
+          accounts: [{name: coder, authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly clé-ключ"]}]
+          failures: []
         - case: keys from the home
           sshd: "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nallowusers alpha coder"
           writable: /home/coder/.ssh
@@ -1799,7 +1808,7 @@
           sshd: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha"
           failures: [sshd AllowUsers lacks coder]
         - case: owned by the account
-          file: {isreg: true, islnk: false, pw_name: coder, gr_name: coder, mode: '0644', size: 56}
+          file: {isreg: true, islnk: false, pw_name: coder, gr_name: coder, mode: '0644', checksum: "{{ local_probes_file_ok.checksum }}"}
           failures: [/etc/ssh/authorized_keys/coder is not root:root 0644]
         - case: an undeclared key added
           keys_read: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly, ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo]
@@ -1815,6 +1824,70 @@
             - "coder can write its authorized keys path: /etc/ssh/authorized_keys"
       loop_control:
         label: "{{ item.case }}"
+
+    # The writable-path probe itself, run here as the control node's account against paths it can and cannot write.
+    - name: Run the check's writable-path probe locally
+      vars:
+        local_probes_dir: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/host-base-probe-{{ 999999 | random(seed=inventory_hostname ~ now()) }}"
+      block:
+        - name: Create a directory the account owns, holding a file
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}/own"
+            state: directory
+            mode: "0700"
+
+        - name: Write a file the account owns
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir }}/own/keys"
+            content: "x\n"
+            mode: "0600"
+
+        - name: Probe a writable file, a missing file under a writable directory and a root-only path
+          ansible.builtin.command:
+            argv: >-
+              {{ ['sh', '-c', host_base__writable_probe, 'probe', local_probes_dir ~ '/own/keys',
+                  local_probes_dir ~ '/own/missing/keys', '/proc/1/root/.ssh/authorized_keys'] }}
+            expand_argument_vars: false
+          register: local_probes_writable
+          changed_when: false
+
+        - name: Read the account's user ID
+          ansible.builtin.command: id -u
+          register: local_probes_uid
+          changed_when: false
+
+        - name: Assert the probe names exactly the paths the account could change
+          ansible.builtin.assert:
+            that:
+              - local_probes_writable.stdout_lines[:2] == [local_probes_dir ~ '/own/keys', local_probes_dir ~ '/own']
+              - local_probes_uid.stdout == '0' or local_probes_writable.stdout_lines | length == 2
+            fail_msg: "probe printed {{ local_probes_writable.stdout_lines }}"
+      always:
+        - name: Remove the probe directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}"
+            state: absent
+
+    # host_base reloads sshd itself and passes ssh_server_enabled false to ssh_hardening's later runs, which skips its
+    # restart handler only while that handler is conditioned on the variable: a collection update that drops the
+    # condition would bring the restart back.
+    - name: Read ssh_hardening's handlers
+      ansible.builtin.command:
+        argv: [ansible-galaxy, collection, list, devsec.hardening, --format, json]
+      register: local_probes_devsec
+      changed_when: false
+
+    - name: Assert ssh_hardening restarts sshd only while ssh_server_enabled is true
+      vars:
+        local_probes_devsec_path: >-
+          {{ (local_probes_devsec.stdout | from_json).keys() | first }}/devsec/hardening/roles/ssh_hardening/handlers/main.yml
+        local_probes_handlers: "{{ lookup('ansible.builtin.file', local_probes_devsec_path) | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_handlers | length > 0
+          - local_probes_handlers | map(attribute='when', default='') | map('string') | select('search', 'ssh_server_enabled')
+            | list | length == local_probes_handlers | length
+        fail_msg: "ssh_hardening handlers: {{ local_probes_handlers }}"
 
     - name: Assert every admin gets an account, keys, SSH and sudo
       ansible.builtin.assert:

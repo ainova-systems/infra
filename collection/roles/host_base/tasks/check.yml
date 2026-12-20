@@ -67,8 +67,6 @@
   failed_when: false
   check_mode: false
 
-# Whether sshd comes back after a reboot: one of its units starts at boot, and the service does not require a
-# masked socket (systemd then refuses to start it).
 # Per coding account: where sshd reads its keys and whether AllowUsers lists it, as sshd itself decides for that account.
 - name: Read the effective sshd configuration of each coding account
   ansible.builtin.command:
@@ -135,7 +133,8 @@
   ansible.builtin.stat:
     path: "{{ host_base__coding_keys_dir }}/{{ item.name }}"
     follow: false
-    get_checksum: false
+    get_checksum: true
+    checksum_algorithm: sha256
   loop: "{{ host_base__coding }}"
   loop_control:
     label: "{{ item.name }}"
@@ -156,6 +155,8 @@
     - item.stat.isreg | default(false)
     - not item.stat.islnk
 
+# Whether sshd comes back after a reboot: one of its units starts at boot, and the service does not require a
+# masked socket (systemd then refuses to start it).
 - name: Read the SSH units' boot state
   ansible.builtin.command:
     argv: [systemctl, is-enabled, ssh.service, ssh.socket]
