@@ -10,7 +10,7 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 
 | Item | Where | Notes |
 |---|---|---|
-| Claude Code, Codex, Cursor Agent, OpenCode | `/opt/agent-workstation/tools/<tool>-<version>/` | `pinned` mode only ([Coding-agent CLIs](#coding-agent-clis)); linked per account in `~/.local/bin` through root-owned wrappers that disable self-update |
+| Claude Code, Codex, Cursor Agent; OpenCode on request ([OpenCode](#opencode)) | `/opt/agent-workstation/tools/<tool>-<version>/` | `pinned` mode only ([Coding-agent CLIs](#coding-agent-clis)); linked per account in `~/.local/bin` through root-owned wrappers that disable self-update |
 | Herdr TUI (`herdr`) | same | Linked per account with optional `herdr.service` and integrations |
 | Herdr Core (`herdr_core`) | same | Opt-in per-account `herdr-core` and `hc` links, runs on demand |
 | Fresh, lazygit, VS Code CLI (`code`) | same | Linked in `/usr/local/bin` |
@@ -35,7 +35,30 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 | Secrets | The role never handles a token. The owner types it into `agent-auth` inside the account |
 
 There is no self-update timer: an upgrade is a pin change (version and `sha256` together) and a re-apply.
-Old version directories are kept for running sessions; remove them by hand once unused.
+Old version directories of an enabled tool are kept for running sessions; remove them by hand once unused.
+
+## Removing a tool or a Herdr integration
+
+A tool taken off `agent_workstation_enabled_tools` is removed on the next apply: in each account first its Herdr
+integration (below), then the `~/.local/bin` links that point into `agent_workstation_root` or
+`agent_workstation_wrapper_dir` (`hc` only beside a `herdr-core` link of this role, so an upstream Core install
+keeps both); then its wrappers, the `/usr/local/bin` links into this role and every `<tool>-<version>` directory
+under `agent_workstation_root/tools`. A link pointing anywhere else, such as `coding_agent_updates`' wrappers in
+`external` mode, and any file stay. Taking `herdr` off also removes the account's `herdr.service` unit and its
+boot link; a console that is running keeps running until the account stops it.
+
+A runtime taken off `agent_workstation_herdr_integrations` is uninstalled with `herdr integration uninstall` in
+every account whose Herdr reports it installed. The check fails while a removed tool's directory, wrapper, system or
+account link, or a removed integration remains.
+
+## OpenCode
+
+OpenCode is supported but not installed by default, and so is its Herdr integration. OpenCode 2.x starts a
+background server per account (`opencode serve --service`) on the fixed address `127.0.0.1:49374`, without
+authentication. On a host with several coding accounts the first account's server answers every other account, which
+can then drive it and act as that account, and the other accounts cannot start their own. Add `opencode` to
+`agent_workstation_enabled_tools` (or, in `external` mode, to `coding_agent_updates_tools`) only on a host with a
+single coding account, until each account can have a server only it reaches.
 
 ## Coding-agent CLIs
 
@@ -52,7 +75,7 @@ Keep the other tools you need in `agent_workstation_enabled_tools`. For example,
 default workstation, set the complete list in host variables.
 
 ```yaml
-agent_workstation_enabled_tools: [claude_code, codex, cursor_agent, opencode, herdr, herdr_core, fresh, lazygit, vscode_cli]
+agent_workstation_enabled_tools: [claude_code, codex, cursor_agent, herdr, herdr_core, fresh, lazygit, vscode_cli]
 ```
 
 | Selection | What the role manages |
@@ -125,7 +148,7 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_coding_cli_mode` | `pinned` | `pinned` or `external` ([Coding-agent CLIs](#coding-agent-clis)) |
 | `agent_workstation_service_tokens` | `[]` | `{name, env_name}` service tokens every account may store; an account's `service_tokens` add to them |
 | `agent_workstation_default_credential_scopes` | `[{name: default, url: https://github.com}]` | Scopes for an account that declares none |
-| `agent_workstation_enabled_tools` | original eight, including `herdr` | Subset of `agent_workstation_tools` keys |
+| `agent_workstation_enabled_tools` | Claude Code, Codex, Cursor Agent, `herdr`, Fresh, lazygit, VS Code CLI | Subset of `agent_workstation_tools` keys; a tool taken off is removed ([Removing a tool](#removing-a-tool-or-a-herdr-integration)) |
 | `agent_workstation_tools` | current pins | Per tool `{version, sha256, executable_sha256?, version_check?, commit?}` |
 | `agent_workstation_tool_sources` | upstream release URLs | Per tool `{url, format, strip, executable, commands, link, wrap}`; `{version}` / `{commit}` placeholders |
 | `agent_workstation_wrapper_env` | self-update off | Environment exported by wrappers |
@@ -140,7 +163,7 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_herdr_path` | `~/.local/bin`, `~/.dotnet/tools`, system | Service `PATH` |
 | `agent_workstation_herdr_rootless_docker` | `true` | Export `DOCKER_HOST` for the account's rootless engine |
 | `agent_workstation_herdr_environment_files` | `toolchain.env` in `dev_workstation_config_dir` (`/etc/dev-workstation` when unset) | Absolute paths of environment files the service loads, each optional. Agents started by Herdr run in non-login shells that never read `/etc/profile.d`, so this is how `dev_workstation`'s toolchain environment reaches them. A running console reads a change at its next restart; the check fails while the loaded unit lacks a listed file |
-| `agent_workstation_herdr_integrations` | With `herdr`, enabled pinned CLIs or all four external CLIs. Otherwise `[]` | Installs missing integrations. Each needs its pinned CLI or a CLI on the account's `PATH` in external mode |
+| `agent_workstation_herdr_integrations` | With `herdr`, the enabled pinned CLIs, or in external mode those of `coding_agent_updates_tools` (Claude Code, Codex and Cursor Agent when unset). Otherwise `[]` | Installs missing integrations and uninstalls the ones taken off the list. Each needs its pinned CLI or a CLI on the account's `PATH` in external mode |
 | `agent_workstation_herdr_config` | onboarding off, resume agents | Written only when absent |
 | `agent_workstation_fresh_defaults` | `{}` | Fresh preferences added under existing ones; the account's values win |
 | `agent_workstation_browser` | `true` | Install and check the shared browser |

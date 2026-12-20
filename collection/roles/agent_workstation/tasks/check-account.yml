@@ -69,6 +69,56 @@
   loop_control:
     label: "{{ item.item.command }}"
 
+- name: Read the command links of removed tools for {{ agent_workstation__check_name }}
+  ansible.builtin.stat:
+    path: "{{ agent_workstation__check_home }}/.local/bin/{{ item.command }}"
+    follow: false
+    get_checksum: false
+  register: agent_workstation__removed_link_stats
+  loop: "{{ agent_workstation__removed_commands | selectattr('link', 'equalto', 'account') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Check removed tools are unlinked for {{ agent_workstation__check_name }}
+  ansible.builtin.assert:
+    that:
+      - agent_workstation__removed_account_links | length == 0
+    fail_msg: >-
+      {{ agent_workstation__removed_account_links | join(', ') }} of {{ agent_workstation__check_name }} still link tools
+      taken off agent_workstation_enabled_tools; apply agent_workstation
+    quiet: true
+
+- name: Read the Herdr command of {{ agent_workstation__check_name }}
+  ansible.builtin.stat:
+    path: "{{ agent_workstation__check_home }}/.local/bin/herdr"
+    get_checksum: false
+  register: agent_workstation__herdr_command
+  when: agent_workstation__removed_integrations | length > 0
+
+- name: Check Herdr integrations taken off the list for {{ agent_workstation__check_name }}
+  when:
+    - agent_workstation__removed_integrations | length > 0
+    - agent_workstation__herdr_command.stat.executable | default(false)
+  become: true
+  become_user: "{{ agent_workstation__check_name }}"
+  block:
+    - name: Read Herdr integration status of {{ agent_workstation__check_name }}
+      ansible.builtin.command:
+        argv: ["{{ agent_workstation__check_home }}/.local/bin/herdr", integration, status]
+      register: agent_workstation__integration_status
+      changed_when: false
+      check_mode: false
+
+    - name: Check removed Herdr integrations are uninstalled for {{ agent_workstation__check_name }}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__installed_removed_integrations | length == 0
+        fail_msg: >-
+          Herdr {{ agent_workstation__installed_removed_integrations | join(', ') }} integration(s) of
+          {{ agent_workstation__check_name }} are installed but not on agent_workstation_herdr_integrations; apply
+          agent_workstation
+        quiet: true
+
 - name: Resolve the external coding CLIs of {{ agent_workstation__check_name }}
   ansible.builtin.command:
     expand_argument_vars: false

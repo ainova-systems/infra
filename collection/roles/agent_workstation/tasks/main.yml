@@ -250,3 +250,6 @@
   loop_control:
     loop_var: agent_workstation__account
     label: "{{ agent_workstation__account.name }}"
+
+- name: Remove tools taken off agent_workstation_enabled_tools
+  ansible.builtin.import_tasks: remove.yml

@@ -30,6 +30,40 @@ coding_agent_updates__commands: >-
   {%- endfor -%}
   {{ out }}
 
+# Commands of every CLI this role has shipped, so one taken off coding_agent_updates_tools is still removed when its
+# source is no longer declared.
+coding_agent_updates__known_commands:
+  claude_code: [claude]
+  codex: [codex]
+  cursor_agent: [cursor-agent, agent]
+  opencode: [opencode]
+
+# CLIs not enabled, each with the commands to unlink: {name, commands}. A command an enabled CLI links stays.
+coding_agent_updates__removed: >-
+  {%- set enabled = coding_agent_updates__commands | map(attribute='command') | list -%}
+  {%- set out = [] -%}
+  {%- for name in (coding_agent_updates__known_commands.keys() | list) + (coding_agent_updates_sources.keys() | list)
+        if name not in coding_agent_updates_tools and name not in out | map(attribute='name') -%}
+  {%-   set commands = (coding_agent_updates_sources[name].commands | default([])) if name in coding_agent_updates_sources
+                       else coding_agent_updates__known_commands[name] -%}
+  {%-   set _ = out.append({'name': name, 'commands': commands | reject('in', enabled) | list}) -%}
+  {%- endfor -%}
+  {{ out }}
+coding_agent_updates__removed_commands: >-
+  {%- set out = [] -%}
+  {%- for tool in coding_agent_updates__removed -%}
+  {%-   for command in tool.commands -%}{%- set _ = out.append({'command': command, 'tool': tool.name}) -%}{%- endfor -%}
+  {%- endfor -%}
+  {{ out }}
+# The version directories a removed CLI left under the root, from the registered find of the root's directory names.
+coding_agent_updates__removed_dirs: >-
+  {%- set names = (coding_agent_updates__version_dirs | default({})).stdout_lines | default([]) -%}
+  {%- set out = [] -%}
+  {%- for tool in coding_agent_updates__removed -%}
+  {%-   set _ = out.extend(names | select('match', '^' ~ (tool.name | regex_escape) ~ '-[0-9][0-9A-Za-z.-]*$') | list) -%}
+  {%- endfor -%}
+  {{ out }}
+
 # Version directories per enabled CLI, counted by the check from the root's directory names: {name: count}.
 coding_agent_updates__version_counts: >-
   {%- set out = {} -%}

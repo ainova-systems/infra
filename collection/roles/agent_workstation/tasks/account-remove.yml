@@ -1,0 +1,61 @@
+---
+# What this role installed in one account for a tool or Herdr integration taken off its list (loop_var
+# agent_workstation__account, agent_workstation__home). Runs as the account. Integrations go first, while the account
+# still has Herdr; then only command links that point into this role's directories, never another file.
+
+- name: Read the Herdr command of {{ agent_workstation__account.name }}
+  ansible.builtin.stat:
+    path: "{{ agent_workstation__home }}/.local/bin/herdr"
+    get_checksum: false
+  register: agent_workstation__herdr_command
+  when: agent_workstation__removed_integrations | length > 0
+
+- name: Uninstall Herdr integrations taken off the list for {{ agent_workstation__account.name }}
+  when:
+    - agent_workstation__removed_integrations | length > 0
+    - agent_workstation__herdr_command.stat.executable | default(false)
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"
+  block:
+    - name: Read Herdr integration status of {{ agent_workstation__account.name }}
+      ansible.builtin.command:
+        argv: ["{{ agent_workstation__home }}/.local/bin/herdr", integration, status]
+      register: agent_workstation__integration_status
+      changed_when: false
+      check_mode: false
+
+    - name: Uninstall the integrations of {{ agent_workstation__account.name }}
+      ansible.builtin.command:
+        argv: ["{{ agent_workstation__home }}/.local/bin/herdr", integration, uninstall, "{{ item }}"]
+      changed_when: true
+      loop: "{{ agent_workstation__installed_removed_integrations }}"
+
+- name: Read the command links of removed tools for {{ agent_workstation__account.name }}
+  ansible.builtin.stat:
+    path: "{{ agent_workstation__home }}/.local/bin/{{ item.command }}"
+    follow: false
+    get_checksum: false
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"
+  register: agent_workstation__removed_link_stats
+  loop: "{{ agent_workstation__removed_commands | selectattr('link', 'equalto', 'account') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Unlink removed tools for {{ agent_workstation__account.name }}
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"
+  loop: "{{ agent_workstation__removed_account_links }}"
+
+# The console of a Herdr taken off the list keeps running until the account stops it; it no longer starts at boot.
+- name: Remove the Herdr console unit of {{ agent_workstation__account.name }}
+  ansible.builtin.file:
+    path: "{{ agent_workstation__home }}/.config/systemd/user/{{ item }}"
+    state: absent
+  become: true
+  become_user: "{{ agent_workstation__account.name }}"
+  loop: [default.target.wants/herdr.service, herdr.service]
+  when: "'herdr' not in agent_workstation_enabled_tools"

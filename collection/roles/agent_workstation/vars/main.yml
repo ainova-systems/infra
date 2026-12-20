@@ -82,6 +82,59 @@ agent_workstation__herdr_runtime_commands:
 
 # The coding-agent CLIs; in external mode none of them may be enabled here.
 agent_workstation__coding_tools: [claude_code, codex, cursor_agent, opencode]
+# The coding-agent CLIs an external owner provides when the project does not name them: coding_agent_updates'
+# default list.
+agent_workstation__external_default_tools: [claude_code, codex, cursor_agent]
+
+# Tools with a source but not enabled: what this role installed for them is removed (tasks/remove.yml and
+# tasks/account-remove.yml). One entry per command, {command, tool, link, wrap}; a command an enabled tool links stays.
+agent_workstation__removed_tools: "{{ agent_workstation_tool_sources.keys() | reject('in', agent_workstation_enabled_tools) | list }}"
+agent_workstation__removed_commands: >-
+  {%- set enabled = agent_workstation__commands | map(attribute='command') | list -%}
+  {%- set out = [] -%}
+  {%- for name in agent_workstation__removed_tools -%}
+  {%-   set src = agent_workstation_tool_sources[name] -%}
+  {%-   for command in src.commands | default([]) if command not in enabled -%}
+  {%-     set _ = out.append({'command': command, 'tool': name, 'link': src.link | default('account'),
+                            'wrap': src.wrap | default(false)}) -%}
+  {%-   endfor -%}
+  {%- endfor -%}
+  {{ out }}
+# A command link this role made: into a tool directory or a wrapper of this role.
+agent_workstation__managed_link: >-
+  ^({{ (agent_workstation_root ~ '/tools/') | regex_escape }}|{{ (agent_workstation_wrapper_dir ~ '/') | regex_escape }})
+# Version directories of removed tools, from the registered names of the directories under the tools root.
+agent_workstation__removed_dirs: >-
+  {%- set names = (agent_workstation__tool_dirs | default({})).stdout_lines | default([]) -%}
+  {%- set out = [] -%}
+  {%- for name in agent_workstation__removed_tools -%}
+  {%-   set _ = out.extend(names | select('match', '^' ~ (name | regex_escape) ~ '-[0-9][0-9A-Za-z.+-]*$') | list) -%}
+  {%- endfor -%}
+  {{ out }}
+# Herdr integrations not on agent_workstation_herdr_integrations: uninstalled where Herdr reports them installed.
+agent_workstation__removed_integrations: >-
+  {{ agent_workstation__herdr_runtime_tools.keys() | reject('in', agent_workstation_herdr_integrations) | list }}
+# Of the registered `herdr integration status`, the removed integrations still installed.
+agent_workstation__installed_removed_integrations: >-
+  {%- set installed = (agent_workstation__integration_status | default({})).stdout_lines | default([])
+                      | select('match', '^[a-z][a-z0-9-]*: ') | reject('search', '^[^:]*: not installed')
+                      | map('regex_replace', '^([^:]*):.*$', '\\1') | list -%}
+  {{ agent_workstation__removed_integrations | select('in', installed) | list }}
+# Command links of removed tools in one account that this role made, from the registered stats; hc counts only beside
+# a herdr-core link of this role, since an upstream Core install links it the same way.
+agent_workstation__removed_account_links: >-
+  {%- set results = (agent_workstation__removed_link_stats | default({})).results | default([]) -%}
+  {%- set core = results | selectattr('item.command', 'equalto', 'herdr-core') | map(attribute='stat') | list -%}
+  {%- set core_ours = core | length > 0 and core[0].islnk | default(false)
+                      and core[0].lnk_target is match(agent_workstation__managed_link) -%}
+  {%- set out = [] -%}
+  {%- for r in results if r.stat.islnk | default(false) -%}
+  {%-   if r.stat.lnk_target is match(agent_workstation__managed_link)
+          or (r.item.command == 'hc' and r.stat.lnk_target == 'herdr-core' and core_ours) -%}
+  {%-     set _ = out.append(r.stat.path) -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ out }}
 
 # Account entry keys; anything else is rejected.
 agent_workstation__account_keys: [name, credential_scopes, workspace, service_tokens]

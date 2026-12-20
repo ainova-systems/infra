@@ -1127,7 +1127,7 @@
         that:
           - "'herdr_core' not in agent_workstation_enabled_tools"
           - agent_workstation_herdr_service
-          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor', 'opencode']
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
 
     - name: Validate the TUI, Core and the transition with both installed
       ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/validate-tools.yml
@@ -1416,7 +1416,7 @@
         that:
           - >-
             coding_agent_updates__commands | map(attribute='command') | sort
-            == ['agent', 'claude', 'codex', 'cursor-agent', 'opencode']
+            == ['agent', 'claude', 'codex', 'cursor-agent']
 
     - name: Assert the Herdr start directory and service tokens per account
       ansible.builtin.assert:
@@ -3449,3 +3449,249 @@
         argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/codex_preferences_test.py"]
       changed_when: false
       check_mode: false
+
+- name: Remove CLIs and Herdr integrations taken off their lists
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [tool_removal]
+  vars_files:
+    - ../roles/coding_agent_updates/defaults/main.yml
+    - ../roles/coding_agent_updates/vars/main.yml
+    - ../roles/agent_workstation/defaults/main.yml
+    - ../roles/agent_workstation/vars/main.yml
+  tasks:
+    - name: Assert the default lists leave OpenCode out and remove what it left
+      ansible.builtin.assert:
+        that:
+          - "'opencode' not in coding_agent_updates_tools"
+          - >-
+            coding_agent_updates__removed == [{'name': 'opencode', 'commands': ['opencode']}]
+          - "'opencode' not in agent_workstation_enabled_tools"
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
+          - agent_workstation__removed_integrations == ['opencode']
+          - agent_workstation__removed_tools | sort == ['herdr_core', 'opencode']
+          - agent_workstation__removed_commands | map(attribute='command') | sort == ['hc', 'herdr-core', 'opencode']
+        fail_msg: >-
+          derived {{ coding_agent_updates__removed }} / {{ agent_workstation_herdr_integrations }} /
+          {{ agent_workstation__removed_tools }} / {{ agent_workstation__removed_commands }}
+
+    - name: Assert a CLI is removed even when its source is no longer declared, and a shared command stays
+      vars:
+        coding_agent_updates_tools: [codex]
+        coding_agent_updates_sources:
+          codex: {kind: github, repository: openai/codex, asset: a.tar.gz, tag_prefix: v, strip: 0, executable: codex,
+                  commands: [codex, agent]}
+      ansible.builtin.assert:
+        that:
+          - >-
+            coding_agent_updates__removed == [{'name': 'claude_code', 'commands': ['claude']},
+            {'name': 'cursor_agent', 'commands': ['cursor-agent']}, {'name': 'opencode', 'commands': ['opencode']}]
+        fail_msg: "derived {{ coding_agent_updates__removed }}"
+
+    - name: Assert the external integrations follow the CLIs coding_agent_updates keeps
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_enabled_tools: [herdr]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
+
+    - name: Assert the external integrations include OpenCode when coding_agent_updates keeps it
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_enabled_tools: [herdr]
+        coding_agent_updates_tools: [codex, opencode]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation_herdr_integrations == ['codex', 'opencode']
+          - agent_workstation__removed_integrations == ['claude', 'cursor']
+
+    - name: Assert only installed integrations taken off the list are uninstalled
+      vars:
+        agent_workstation__integration_status:
+          stdout_lines:
+            - 'claude: current (v13) (h)'
+            - 'opencode: outdated (v12) (h)'
+            - 'cursor: not installed (h)'
+            - 'kilo: current (v2) (h)'
+        agent_workstation_herdr_integrations: [claude]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__installed_removed_integrations == ['opencode']
+
+    - name: Assert only command links into this role are removed, and hc only beside its own Core
+      vars:
+        agent_workstation_root: /opt/agent-workstation
+        agent_workstation_wrapper_dir: /usr/local/lib/agent-workstation/bin
+        local_probes_own_core: /opt/agent-workstation/tools/herdr_core-0.1.23/herdr-core
+        agent_workstation__removed_link_stats:
+          results:
+            - {item: {command: opencode}, stat: {path: /h/opencode, islnk: true, lnk_target: /usr/local/lib/agent-workstation/bin/opencode}}
+            - {item: {command: herdr-core}, stat: {path: /h/herdr-core, islnk: true, lnk_target: "{{ local_probes_own_core }}"}}
+            - {item: {command: hc}, stat: {path: /h/hc, islnk: true, lnk_target: herdr-core}}
+            - {item: {command: agent}, stat: {path: /h/agent, islnk: true, lnk_target: /usr/local/lib/coding-agent-updates/bin/agent}}
+            - {item: {command: fresh}, stat: {path: /h/fresh, exists: true, islnk: false}}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__removed_account_links == ['/h/opencode', '/h/herdr-core', '/h/hc']
+
+    - name: Assert an upstream Core install keeps both of its commands
+      vars:
+        agent_workstation__removed_link_stats:
+          results:
+            - {item: {command: herdr-core}, stat: {path: /h/herdr-core, exists: true, islnk: false}}
+            - {item: {command: hc}, stat: {path: /h/hc, islnk: true, lnk_target: herdr-core}}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__removed_account_links == []
+
+    - name: Create a scratch host for the removals
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .tool-removal
+      register: local_probes_removal
+
+    - name: Remove what the roles installed for CLIs and integrations taken off their lists
+      vars:
+        ansible_become: false
+        local_probes_scratch: "{{ local_probes_removal.path }}"
+        local_probes_home: "{{ local_probes_scratch }}/home"
+        coding_agent_updates_root: "{{ local_probes_scratch }}/updates"
+        coding_agent_updates_state_dir: "{{ local_probes_scratch }}/updates-state"
+        coding_agent_updates_wrapper_dir: "{{ local_probes_scratch }}/updates-bin"
+        agent_workstation_root: "{{ local_probes_scratch }}/pinned"
+        agent_workstation_wrapper_dir: "{{ local_probes_scratch }}/pinned-bin"
+        agent_workstation__home: "{{ local_probes_home }}"
+      block:
+        - name: Identify the unprivileged test owner
+          ansible.builtin.command: id -un
+          changed_when: false
+          register: local_probes_removal_owner
+
+        - name: Create the scratch directories
+          ansible.builtin.file:
+            path: "{{ local_probes_scratch }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - home/.local/bin
+            - updates/current
+            - updates/opencode-2.6.4
+            - updates/opencode-2.5.0
+            - updates/codex-0.164.0
+            - updates-state
+            - updates-bin
+            - pinned/tools/opencode-1.19.4
+            - pinned/tools/codex-0.164.0
+            - pinned-bin
+
+        - name: Create the installed files
+          ansible.builtin.copy:
+            dest: "{{ local_probes_scratch }}/{{ item }}"
+            content: "x\n"
+            mode: "0755"
+          loop:
+            - updates/opencode-2.6.4/opencode
+            - updates-state/opencode.tsv
+            - updates-state/codex.tsv
+            - updates-bin/opencode
+            - updates-bin/codex
+            - pinned-bin/opencode
+            - pinned-bin/codex
+
+        - name: Write a stand-in Herdr that records uninstalls
+          ansible.builtin.copy:
+            dest: "{{ local_probes_home }}/.local/bin/herdr"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if [ "$1 $2" = "integration status" ]; then
+                printf '%s\n' 'claude: current (v13) (h)' 'opencode: current (v13) (h)' 'cursor: not installed (h)' 'kilo: current (v2) (h)'
+              elif [ "$1 $2" = "integration uninstall" ]; then
+                echo "$3" >> "${0%/*}/uninstalled"
+              fi
+
+        - name: Create the selections and account links
+          ansible.builtin.file:
+            src: "{{ item.src }}"
+            dest: "{{ local_probes_scratch }}/{{ item.dest }}"
+            state: link
+            force: true
+          loop:
+            - {src: "{{ coding_agent_updates_root }}/opencode-2.6.4/opencode", dest: updates/current/opencode}
+            - {src: "{{ coding_agent_updates_root }}/codex-0.164.0/codex", dest: updates/current/codex}
+            - {src: "{{ coding_agent_updates_wrapper_dir }}/opencode", dest: home/.local/bin/opencode}
+            - {src: "{{ coding_agent_updates_wrapper_dir }}/codex", dest: home/.local/bin/codex}
+            - {src: /usr/bin/true, dest: home/.local/bin/opencode-own}
+
+        - name: Run the coding_agent_updates removal twice
+          ansible.builtin.include_tasks: ../roles/coding_agent_updates/tasks/remove.yml
+          vars:
+            coding_agent_updates__passwd:
+              results:
+                - item: "{{ local_probes_removal_owner.stdout }}"
+                  stdout: "{{ local_probes_removal_owner.stdout }}:x:1000:1000::{{ local_probes_home }}:/bin/sh"
+          loop: [first, second]
+          loop_control:
+            loop_var: local_probes_removal_round
+
+        - name: Point the account's OpenCode at the pinned wrapper
+          ansible.builtin.file:
+            src: "{{ agent_workstation_wrapper_dir }}/opencode"
+            dest: "{{ local_probes_home }}/.local/bin/opencode"
+            state: link
+
+        - name: Run the agent_workstation account removal
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-remove.yml
+          vars:
+            agent_workstation__account: {name: "{{ local_probes_removal_owner.stdout }}"}
+
+        - name: Run the agent_workstation root removal
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/remove.yml
+
+        - name: Read what remains
+          ansible.builtin.command:
+            argv: [find, "{{ local_probes_scratch }}", -mindepth, "1", -printf, '%P\n']
+          register: local_probes_removal_left
+          changed_when: false
+
+        - name: Read the recorded uninstalls
+          ansible.builtin.command:
+            argv: [cat, "{{ local_probes_home }}/.local/bin/uninstalled"]
+          register: local_probes_uninstalled
+          changed_when: false
+
+        - name: Assert only the removed CLIs and their integration are gone
+          ansible.builtin.assert:
+            that:
+              - local_probes_removal_left.stdout_lines | sort == local_probes_expected | sort
+              - local_probes_uninstalled.stdout_lines == ['opencode']
+            fail_msg: "left {{ local_probes_removal_left.stdout_lines | sort }}, uninstalled {{ local_probes_uninstalled.stdout_lines }}"
+          vars:
+            local_probes_expected:
+              - home
+              - home/.local
+              - home/.local/bin
+              - home/.local/bin/herdr
+              - home/.local/bin/uninstalled
+              - home/.local/bin/codex
+              - home/.local/bin/opencode-own
+              - updates
+              - updates/current
+              - updates/current/codex
+              - updates/codex-0.164.0
+              - updates-state
+              - updates-state/codex.tsv
+              - updates-bin
+              - updates-bin/codex
+              - pinned
+              - pinned/tools
+              - pinned/tools/codex-0.164.0
+              - pinned-bin
+              - pinned-bin/codex
+      always:
+        - name: Remove the scratch host
+          ansible.builtin.file:
+            path: "{{ local_probes_removal.path }}"
+            state: absent
