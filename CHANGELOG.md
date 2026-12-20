@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Changed
 
 - OpenCode is no longer installed by default by `coding_agent_updates` or `agent_workstation`, nor its Herdr integration: OpenCode 2.x serves every account of a host from one unauthenticated loopback port, so one account could drive another's agent. A host that used the defaults loses OpenCode on its next apply; add `opencode` back only on a host with a single coding account.
