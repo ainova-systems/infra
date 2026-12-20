@@ -492,6 +492,63 @@
             state: absent
           when: local_probes_refresh_dir.path is defined
 
+    # The stand-in refuses the definition the way Compose does when the image it reads is not set.
+    - name: Deregister a following instance against a stand-in Docker client
+      environment:
+        PATH: "{{ local_probes_deregister_dir.path | default('') }}:/usr/local/bin:/usr/bin:/bin"
+      block:
+        - name: Create a scratch directory for the deregistration
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .runner-deregister
+          register: local_probes_deregister_dir
+
+        - name: Write the stand-in Compose client
+          ansible.builtin.copy:
+            dest: "{{ local_probes_deregister_dir.path }}/docker"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if [ -z "$GITHUB_ACTIONS_RUNNER_IMAGE" ]; then
+                echo 'required variable GITHUB_ACTIONS_RUNNER_IMAGE is missing a value' >&2
+                exit 1
+              fi
+              IFS= read -r token
+              for last; do :; done
+              echo "$1 image=$GITHUB_ACTIONS_RUNNER_IMAGE token=$token last=$last" > "${0%/*}/call"
+
+        - name: Run the deregistration of a following instance
+          ansible.builtin.include_tasks: ../roles/github_actions_runner/tasks/deregister.yml
+          vars:
+            github_actions_runner_instance:
+              {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+            github_actions_runner__refresh_history:
+              rc: 0
+              stdout_lines:
+                - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            github_actions_runner_removal_token_env: LOCAL_PROBES_REMOVAL_TOKEN_UNSET
+            github_actions_runner__prompted_removal_token: fixture
+
+        - name: Read the recorded Compose call
+          ansible.builtin.command:
+            argv: [cat, "{{ local_probes_deregister_dir.path }}/call"]
+          register: local_probes_deregister_call
+          changed_when: false
+
+        - name: Assert the deregistration ran with the recorded digest
+          ansible.builtin.assert:
+            that:
+              - >-
+                local_probes_deregister_call.stdout == 'compose image=ghcr.io/example-org/runner@sha256:' ~ 'a' * 64
+                ~ ' token=fixture last=--unattended'
+            fail_msg: "{{ local_probes_deregister_call.stdout }}"
+      always:
+        - name: Remove the deregistration scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_deregister_dir.path }}"
+            state: absent
+          when: local_probes_deregister_dir.path is defined
+
     - name: Read whether the control node parses calendar expressions
       ansible.builtin.stat:
         path: /usr/bin/systemd-analyze

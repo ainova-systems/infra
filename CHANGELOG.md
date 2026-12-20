@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `github_actions_runner`: removing a runner that follows an image tag deregisters it from the forge. The removal used to stop with `Deregistration of <name> failed (rc 1)`, because Compose was called without the image the definition reads. Runners pinned by digest were not affected.
+
 ## [0.5.14] - 2026-12-19
 
 ### Added
