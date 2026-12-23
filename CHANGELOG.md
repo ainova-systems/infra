@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `host_collector` sends `system.cpu.time` and `system.cpu.utilization` per core again: collector 0.157.0 made the `cpu` attribute opt-in, so both arrived summed over all cores and receivers showed one core and a negative CPU percentage.
+
 ## [0.7.0] - 2026-12-20
 
 ### Changed

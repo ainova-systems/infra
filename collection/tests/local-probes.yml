@@ -2357,7 +2357,9 @@
             == ['cpu', 'disk', 'filesystem', 'load', 'memory', 'network', 'paging', 'processes']
           - >-
             local_probes_config.receivers.hostmetrics.scrapers.cpu
-            == {'metrics': {'system.cpu.utilization': {'enabled': true}, 'system.cpu.logical.count': {'enabled': true}}}
+            == {'metrics': {'system.cpu.time': {'enabled': true, 'attributes': ['cpu', 'state']},
+                            'system.cpu.utilization': {'enabled': true, 'attributes': ['cpu', 'state']},
+                            'system.cpu.logical.count': {'enabled': true}}}
           - local_probes_config.receivers.hostmetrics.collection_interval == '30s'
           - local_probes_config.exporters.keys() | list == ['otlphttp/host_collector']
           - >-
