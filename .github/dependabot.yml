@@ -10,6 +10,11 @@ updates:
     directory: /collection
     schedule:
       interval: weekly
+    ignore:
+      # ansible-core 2.21 is the newest line that runs on the control container's Python 3.12: only its patch
+      # releases. update-types never holds back a security update.
+      - dependency-name: ansible-core
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: docker
     directory: /container
     schedule:

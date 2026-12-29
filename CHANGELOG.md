@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Dependabot opens weekly version updates for the CLI's npm packages, the collection's Python toolchain, the control container's base image and the GitHub Actions.
+- Dependabot opens weekly version updates for the CLI's npm packages, the collection's Python toolchain, the control container's base image and the GitHub Actions; for ansible-core it offers only patch releases, since 2.21 is the newest line on the container's Python 3.12, and security updates are not held back.
 
 ### Fixed
 
