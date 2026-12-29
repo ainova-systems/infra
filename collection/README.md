@@ -52,29 +52,26 @@ the forge in its name; every other name is forge-neutral.
 ## Consuming the collection
 
 Through the CLI, a project names the roles of each host in `infra.yaml` and the CLI generates the plays below. Without
-it, a project pins this repository by tag next to the exact versions of the dependencies in
-[requirements.yml](requirements.yml), in its own `requirements.yml`:
+it, a project pins this repository by tag in its own `requirements.yml`, followed by every entry of
+[requirements.yml](requirements.yml) unchanged: each dependency collection, its own dependencies included, from its
+repository at the full commit of its release tag, with a comment naming the collection and its version.
 
 ```yaml
 collections:
   - name: git+https://github.com/ainova-systems/infra.git#/collection,v0.5.0
-  - name: devsec.hardening
-    version: 11.0.0
-  - name: community.docker
-    version: 5.4.0
-  - name: community.general
-    version: 14.0.0
-  - name: ansible.posix
-    version: 2.2.2
-  - name: amazon.aws
-    version: 12.1.0
+  # devsec.hardening 11.0.0
+  - name: https://github.com/dev-sec/ansible-collection-hardening.git
+    type: git
+    version: c60ead8a091cc41ce6d0cf1cd40fcc95027defce
+  # ...and the other entries of requirements.yml
 ```
 
 Install into a Git-ignored path of the project, never globally, with the Python toolchain of
-[requirements.txt](requirements.txt):
+[requirements.txt](requirements.txt). `--no-deps` installs exactly the listed commits and never asks the Galaxy
+catalog, so a dependency missing from the list fails the run instead of arriving by version number:
 
 ```bash
-ansible-galaxy collection install -r requirements.yml -p .ansible/collections
+ansible-galaxy collection install -r requirements.yml -p .ansible/collections --no-deps
 ```
 
 A fork switches only the URL to its own repository and keeps the tag discipline. Moving to a new release is a

@@ -198,17 +198,24 @@ const bashPath = (path: string): string => (isWindows ? posix(path).replace(/^([
 const hash12 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 12);
 
 /**
- * ansible-galaxy as the runner calls it, `collection install -r <requirements> -p <target>`: it creates
- * <target>/ansible_collections, then installs each pinned collection it does not find on its search path - the target,
- * then ANSIBLE_COLLECTIONS_PATH, or Ansible's default paths when that is unset - and logs the call.
+ * ansible-galaxy as the runner calls it, `collection install -r <requirements> -p <target> [--no-deps]`: it logs
+ * its arguments, creates <target>/ansible_collections, then installs each pinned collection it does not find on its
+ * search path - the target, then ANSIBLE_COLLECTIONS_PATH, or Ansible's default paths when that is unset. An entry is
+ * a Galaxy name (example.one) or a repository (https://.../example.one.git). STUB_GALAXY_FAILS installs the first
+ * collection and fails as an unreachable commit does.
  */
 const GALAXY = `#!/bin/sh
+echo "install $*" >> "\${0%/*}/galaxy.log"
 while [ $# -gt 0 ]; do case $1 in -r) requirements=$2; shift;; -p) target=$2; shift;; esac; shift; done
-echo install >> "\${0%/*}/galaxy.log"
 mkdir -p "$target/ansible_collections"
 [ -z "\${STUB_GALAXY_INSTALLS_NOTHING:-}" ] || exit 0
 search="$target:\${ANSIBLE_COLLECTIONS_PATH-$HOME/.ansible/collections:/usr/share/ansible/collections}"
-for name in $(sed -n 's/^ *- name: *//p' "$requirements" | tr . /); do
+for name in $(sed -n 's/^ *- name: *//p' "$requirements" | sed 's,.*/,,; s,\\.git$,,' | tr . /); do
+  if [ -n "\${STUB_GALAXY_FAILS:-}" ] && [ -n "\${installed:-}" ]; then
+    echo "ERROR! Failed to find the requested version of the collection" >&2
+    exit 1
+  fi
+  installed=1
   found=
   IFS=:
   for root in $search; do [ ! -d "$root/ansible_collections/$name" ] || found=1; done
@@ -238,19 +245,27 @@ interface Collections {
   path: string;
   syntax: (env?: Record<string, string>) => Trust;
   installs: () => number;
+  /** The arguments of each ansible-galaxy call. */
+  galaxyCalls: () => string[];
   runs: () => string[];
 }
 
 /**
  * A stand-in source checkout pinning two collections, and a cache whose virtualenv is complete with the stubs above:
- * the runner's syntax mode runs against them, so nothing is downloaded and no host is reached.
+ * the runner's syntax mode runs against them, so nothing is downloaded and no host is reached. The pins name each
+ * collection's repository at a commit, as collection/requirements.yml does; `galaxy` pins them by Galaxy version, as
+ * a source locked before that did.
  */
-function withCollections(run: (collections: Collections) => void): void {
+function withCollections(run: (collections: Collections) => void, format: 'git' | 'galaxy' = 'git'): void {
   const dir = mkdtempSync(join(tmpdir(), 'infra-runner-'));
   const source = join(dir, 'source');
   mkdirSync(join(source, 'collection'), { recursive: true });
   const requirements = '# stand-in toolchain\n';
-  const pins = `---\ncollections:\n${PINNED.map((name) => `  - name: ${name.replace('/', '.')}\n    version: 1.0.0\n`).join('')}`;
+  const entry = (name: string): string =>
+    format === 'git'
+      ? `  # ${name.replace('/', '.')} 1.0.0\n  - name: https://example.invalid/${name.replace('/', '.')}.git\n    type: git\n    version: ${'a'.repeat(40)}\n`
+      : `  - name: ${name.replace('/', '.')}\n    version: 1.0.0\n`;
+  const pins = `---\ncollections:\n${PINNED.map(entry).join('')}`;
   writeFileSync(join(source, 'collection', 'galaxy.yml'), 'namespace: ainova\nname: infra\n');
   writeFileSync(join(source, 'collection', 'requirements.txt'), requirements);
   writeFileSync(join(source, 'collection', 'requirements.yml'), pins);
@@ -291,6 +306,7 @@ function withCollections(run: (collections: Collections) => void): void {
         return { code: result.status, stdout: result.stdout, stderr: result.stderr };
       },
       installs: () => lines(join(venv, 'bin', 'galaxy.log')).length,
+      galaxyCalls: () => lines(join(venv, 'bin', 'galaxy.log')),
       runs: () => lines(join(venv, 'bin', 'playbook.log')),
     });
   } finally {
@@ -331,8 +347,48 @@ test('the runner stops before any run, and keeps no cache, when ansible-galaxy i
     assert.equal(result.code, 2);
     assert.match(result.stderr, /ansible-galaxy installed no collections into .*\.partial/);
     assert.equal(existsSync(deps), false);
+    assert.equal(existsSync(`${deps}.partial`), false);
     assert.deepEqual(runs(), []);
   });
+});
+
+test('the runner installs collections pinned by commit with --no-deps, so it never asks the Galaxy catalog', { skip }, () => {
+  withCollections(({ syntax, galaxyCalls }) => {
+    const result = syntax();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(galaxyCalls().length, 1);
+    assert.match(galaxyCalls()[0]!, / --no-deps$/);
+  });
+});
+
+// A project whose infra.lock pins a release from before the commit pins: its requirements.yml names Galaxy versions.
+test('the runner resolves dependencies as before for a source that pins collections by Galaxy version', { skip }, () => {
+  withCollections(({ deps, path, syntax, galaxyCalls, runs }) => {
+    const result = syntax();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(galaxyCalls().length, 1);
+    assert.doesNotMatch(galaxyCalls()[0]!, /--no-deps/);
+    for (const name of PINNED) assert.ok(existsSync(join(deps, 'ansible_collections', name)), `${name} is not in the cache`);
+    assert.deepEqual(runs(), [path]);
+  }, 'galaxy');
+});
+
+test('the runner stops before any run, keeps no cache, and installs again next time, when a pinned commit cannot be installed', { skip }, () => {
+  for (const format of ['git', 'galaxy'] as const) {
+    withCollections(({ deps, path, syntax, installs, runs }) => {
+      const failed = syntax({ STUB_GALAXY_FAILS: '1' });
+      assert.equal(failed.code, 2);
+      assert.match(failed.stderr, /ansible-galaxy could not install the collections of .*requirements\.yml; nothing was cached/);
+      assert.equal(failed.stderr.includes('Galaxy catalog'), format === 'galaxy', failed.stderr);
+      assert.equal(existsSync(deps), false);
+      assert.equal(existsSync(`${deps}.partial`), false);
+      assert.deepEqual(runs(), []);
+      const next = syntax();
+      assert.equal(next.code, 0, next.stderr);
+      assert.equal(installs(), 2);
+      assert.deepEqual(runs(), [path]);
+    }, format);
+  }
 });
 
 test('on Windows wsl.exe inherits a terminal but gets its own pipe for any other stdout or stderr', () => {

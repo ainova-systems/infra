@@ -1,0 +1,20 @@
+# Weekly version updates for every ecosystem Dependabot reads here. The collections in collection/requirements.yml
+# are pinned by commit and are not among them (decisions/0008-collections-pinned-by-commit-without-galaxy.md).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /cli
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /collection
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /container
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

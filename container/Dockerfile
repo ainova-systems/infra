@@ -16,7 +16,8 @@ COPY collection/requirements.txt collection/requirements-lint.txt /opt/ainova-in
 RUN pip install --no-cache-dir -r /opt/ainova-infra/requirements.txt -r /opt/ainova-infra/requirements-lint.txt
 
 COPY collection/requirements.yml /opt/ainova-infra/requirements.yml
-RUN ansible-galaxy collection install -r /opt/ainova-infra/requirements.yml -p /usr/share/ansible/collections
+# Every collection, dependencies included, from its repository at a commit: the Galaxy catalog is never asked.
+RUN ansible-galaxy collection install -r /opt/ainova-infra/requirements.yml -p /usr/share/ansible/collections --no-deps
 
 # Unprivileged runtime user; the project checkout is mounted at /work.
 RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin ansible

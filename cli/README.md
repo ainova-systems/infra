@@ -14,6 +14,9 @@ infra upgrade        # later: the latest CLI, the same as npm install -g @ainova
 Node.js 24 or later. Ansible runs on Linux: on Linux the CLI starts its runner directly, on Windows inside WSL
 (`wsl.exe`, the default distribution or `INFRA_WSL_DISTRO`). The Linux side needs `bash`, `git`, `python3` with
 `venv`, and `ssh`. Nothing is installed into the project: the toolchain lives in `~/.cache/infra` on the Linux side.
+The dependency collections come from their repositories at the commits the locked source's
+`collection/requirements.yml` pins, with `--no-deps`, so a run never asks the Galaxy catalog; a source locked before
+those pins resolves them through Galaxy as it always did. A failed install stops the run and caches nothing.
 
 ## The manifest
 

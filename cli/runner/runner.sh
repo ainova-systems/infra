@@ -116,13 +116,27 @@ fi
 # Dependency collections, one directory per requirements.yml; ainova.infra linked from the source. Galaxy skips a
 # collection it finds anywhere on its search path, and Ansible's default paths may already hold the pinned versions
 # (the control container) while the run below searches only the cache: the install searches only its target.
-deps=$cache/collections/deps-$(hash12 "$collection/requirements.yml")
+# A requirements.yml whose every entry is `type: git` at a commit lists the dependencies too, so they install with
+# --no-deps and the Galaxy catalog is never asked; a source locked before that resolves them through Galaxy, as it did.
+pins=$collection/requirements.yml
+deps=$cache/collections/deps-$(hash12 "$pins")
 if [ ! -f "$deps/.complete" ]; then
+  install=(collection install -r "$pins" -p "$deps.partial")
+  entries=$(grep -cE '^[[:space:]]*-[[:space:]]+name:' "$pins" || true)
+  from_git=$(grep -cE '^[[:space:]]+type:[[:space:]]*git[[:space:]]*$' "$pins" || true)
+  hint=" (this source installs them through the Galaxy catalog; 'infra update' to a release that pins them by commit)"
+  if [ "$entries" -gt 0 ] && [ "$entries" = "$from_git" ]; then install+=(--no-deps); hint=; fi
   rm -rf "$deps.partial"
   mkdir -p "$(dirname "$deps")"
   note "installing the pinned collections into $deps"
-  ANSIBLE_COLLECTIONS_PATH=$deps.partial "$venv/bin/ansible-galaxy" collection install -r "$collection/requirements.yml" -p "$deps.partial" >/dev/null
-  [ -n "$(ls -A "$deps.partial/ansible_collections" 2>/dev/null)" ] || die "ansible-galaxy installed no collections into $deps.partial"
+  if ! ANSIBLE_COLLECTIONS_PATH=$deps.partial "$venv/bin/ansible-galaxy" "${install[@]}" >/dev/null; then
+    rm -rf "$deps.partial"
+    die "ansible-galaxy could not install the collections of $pins; nothing was cached$hint"
+  fi
+  if [ -z "$(ls -A "$deps.partial/ansible_collections" 2>/dev/null)" ]; then
+    rm -rf "$deps.partial"
+    die "ansible-galaxy installed no collections into $deps.partial"
+  fi
   touch "$deps.partial/.complete"
   rm -rf "$deps"
   mv "$deps.partial" "$deps"

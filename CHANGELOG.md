@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The dependency collections, their own dependencies included, install from their repositories at the full commit of each release tag with `--no-deps`, so no run, validation or control-container build asks the Galaxy catalog, and an archive replaced under the same version can no longer reach a run ([decision 0008](decisions/0008-collections-pinned-by-commit-without-galaxy.md)); a project that installs the collection without the CLI copies the new `requirements.yml` entries and adds `--no-deps`. A project locked to an earlier release still installs through Galaxy until `infra update`.
+- ansible-core 2.21.7, which fixes CVE-2026-130644 (installing a malicious collection).
+
+### Added
+
+- Dependabot opens weekly version updates for the CLI's npm packages, the collection's Python toolchain, the control container's base image and the GitHub Actions.
+
+### Fixed
+
+- A collection install that fails, such as a pinned commit the repository no longer serves, stops the run with a message and leaves no partial install in the runner's cache.
+
 ## [0.7.1] - 2026-12-23
 
 ### Fixed
