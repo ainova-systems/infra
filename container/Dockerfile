@@ -2,7 +2,7 @@
 # requirements-lint.txt) and the collections from collection/requirements.yml. Build from the repository root:
 #   docker build -f container/Dockerfile -t ainova-infra:<version> .
 # Base image pinned by tag and digest, recorded 2026-11-06.
-FROM python:3.12.16-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 # OS packages come from the Debian release the base digest fixes: SSH client and git for
 # git-sourced collections, gpg and its agent for the signing-key probes of scripts/validate.sh;
