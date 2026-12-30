@@ -12,3 +12,4 @@ Numbered records of the choices this repository rests on. A record is never dele
 | [0006](0006-host-keys-trust-on-first-use-with-change-warning.md) | Host keys: trust on first use, with a warning when a key changes | accepted |
 | [0007](0007-one-login-route-for-coding-accounts.md) | One login route for coding accounts: their own SSH login, keys only root changes | accepted |
 | [0008](0008-collections-pinned-by-commit-without-galaxy.md) | Dependency collections pinned by commit, without Galaxy | accepted |
+| [0009](0009-hosts-rotate-their-credentials-through-a-sealed-store.md) | Hosts rotate their credentials through a sealed store | proposed |
