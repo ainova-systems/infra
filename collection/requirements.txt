@@ -1,5 +1,5 @@
 # Python toolchain a run needs, one pin per line. The infra CLI builds its virtualenv from this file at the
 # locked version, and container/Dockerfile installs the same file.
 ansible-core==2.21.7
-boto3==1.43.125
+boto3==1.45.8
 botocore==1.43.125
