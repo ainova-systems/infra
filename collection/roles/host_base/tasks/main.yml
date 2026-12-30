@@ -98,44 +98,9 @@
     state: absent
   when: not host_base_admin_sudo_nopasswd | bool
 
-# devsec.hardening moves sshd off socket activation by masking ssh.socket, then removes the socket's RequiredBy link
-# without a daemon reload. Where that link exists (Ubuntu since 23.04), systemd stops sshd together with the
-# masked socket and refuses to start it again: the host loses SSH. Disabling the socket first (links removed,
-# daemon reloaded) and enabling the service leaves sshd running through that switch and after a reboot.
-- name: Read the socket requirement of the SSH service
-  ansible.builtin.stat:
-    path: /etc/systemd/system/ssh.service.requires/ssh.socket
-    follow: false
-  register: host_base__ssh_socket_requirement
-
-- name: Detach the SSH service from its socket before the hardening masks it
-  when: host_base__ssh_socket_requirement.stat.exists
-  block:
-    - name: Disable the SSH socket and reload systemd
-      ansible.builtin.systemd_service:
-        name: ssh.socket
-        enabled: false
-        daemon_reload: true
-
-    - name: Enable the SSH service at boot
-      ansible.builtin.systemd_service:
-        name: ssh.service
-        enabled: true
-
-- name: Harden SSH to key-only login
-  ansible.builtin.include_role:
-    name: devsec.hardening.ssh_hardening
-  vars:
-    ssh_server_hardening: true
-    ssh_client_hardening: false
-    ssh_server_ports:
-      - "{{ host_base_ssh_port | string }}"
-    ssh_permit_root_login: "no"
-    ssh_server_password_login: false
-    ssh_challengeresponseauthentication: false
-    ssh_allow_users: "{{ host_base__ssh_users | join(' ') }}"
-    ssh_allow_tcp_forwarding: "{{ host_base__tcp_forwarding }}"
-    ssh_allow_agent_forwarding: "{{ host_base_ssh_allow_agent_forwarding }}"
+# Static, so the tasks keep the role's tags.
+- name: Configure SSH
+  ansible.builtin.import_tasks: ssh.yml
 
 # Allows are written before the deny default is enabled, so SSH never drops mid-run.
 - name: Allow inbound traffic

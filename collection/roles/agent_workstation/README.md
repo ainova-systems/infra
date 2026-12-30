@@ -10,8 +10,9 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 
 | Item | Where | Notes |
 |---|---|---|
-| Claude Code, Codex, Cursor Agent, OpenCode | `/opt/agent-workstation/tools/<tool>-<version>/` | `pinned` mode only ([Coding-agent CLIs](#coding-agent-clis)); linked per account in `~/.local/bin` through root-owned wrappers that disable self-update |
-| Herdr | same | Linked per account; optional per-account `herdr.service` user unit and agent integrations |
+| Claude Code, Codex, Cursor Agent; OpenCode on request ([OpenCode](#opencode)) | `/opt/agent-workstation/tools/<tool>-<version>/` | `pinned` mode only ([Coding-agent CLIs](#coding-agent-clis)); linked per account in `~/.local/bin` through root-owned wrappers that disable self-update |
+| Herdr TUI (`herdr`) | same | Linked per account with optional `herdr.service` and integrations |
+| Herdr Core (`herdr_core`) | same | Opt-in per-account `herdr-core` and `hc` links, runs on demand |
 | Fresh, lazygit, VS Code CLI (`code`) | same | Linked in `/usr/local/bin` |
 | Playwright Core | `/opt/agent-workstation/playwright-<version>/` | Lockfile-pinned, `npm ci --ignore-scripts`, root-owned |
 | Chrome | `/opt/google/chrome/` | Existing root-owned Chrome kept; otherwise the Chromium bound to the pinned Playwright |
@@ -34,7 +35,30 @@ Supported: Ubuntu 26.04 (default for new hosts) or 24.04, x86_64 (asserted).
 | Secrets | The role never handles a token. The owner types it into `agent-auth` inside the account |
 
 There is no self-update timer: an upgrade is a pin change (version and `sha256` together) and a re-apply.
-Old version directories are kept for running sessions; remove them by hand once unused.
+Old version directories of an enabled tool are kept for running sessions; remove them by hand once unused.
+
+## Removing a tool or a Herdr integration
+
+A tool taken off `agent_workstation_enabled_tools` is removed on the next apply: in each account first its Herdr
+integration (below), then the `~/.local/bin` links that point into `agent_workstation_root` or
+`agent_workstation_wrapper_dir` (`hc` only beside a `herdr-core` link of this role, so an upstream Core install
+keeps both); then its wrappers, the `/usr/local/bin` links into this role and every `<tool>-<version>` directory
+under `agent_workstation_root/tools`. A link pointing anywhere else, such as `coding_agent_updates`' wrappers in
+`external` mode, and any file stay. Taking `herdr` off also removes the `herdr.service` unit this role wrote and its
+boot link (an account's own unit of that name stays); a console that is running keeps running until the account stops it.
+
+A runtime taken off `agent_workstation_herdr_integrations` is uninstalled with `herdr integration uninstall` in
+every account whose Herdr reports it installed, also where the account installed it itself. The check fails while a removed tool's directory, wrapper, system or
+account link, or a removed integration remains.
+
+## OpenCode
+
+OpenCode is supported but not installed by default, and so is its Herdr integration. OpenCode 2.x starts a
+background server per account (`opencode serve --service`) on the fixed address `127.0.0.1:49374`, without
+authentication. On a host with several coding accounts the first account's server answers every other account, which
+can then drive it and act as that account, and the other accounts cannot start their own. Add `opencode` to
+`agent_workstation_enabled_tools` (or, in `external` mode, to `coding_agent_updates_tools`) only on a host with a
+single coding account, until each account can have a server only it reaches.
 
 ## Coding-agent CLIs
 
@@ -44,6 +68,44 @@ Old version directories are kept for running sessions; remove them by hand once 
 | `external` | Another role, such as `coding_agent_updates` (vendor channel on a timer); none of them may be enabled here | Each CLI is resolved on the account's Herdr `PATH` (`agent_workstation_herdr_path`) before its integration is installed, and again by the check |
 
 In `external` mode apply the owning role first; an integration whose CLI does not resolve stops the run.
+
+## Selecting Herdr TUI and Core
+
+Keep the other tools you need in `agent_workstation_enabled_tools`. For example, to add Core to the
+default workstation, set the complete list in host variables.
+
+```yaml
+agent_workstation_enabled_tools: [claude_code, codex, cursor_agent, herdr, herdr_core, fresh, lazygit, vscode_cli]
+```
+
+| Selection | What the role manages |
+|---|---|
+| `herdr` (default) | TUI, initial configuration, selected integrations and optional user service |
+| `herdr_core` | `~/.local/bin/herdr-core` linked to the pinned executable and `hc` linked to `herdr-core` |
+| Both | Both sets of commands with separate sessions and configuration |
+
+Only the TUI uses the service and integration settings. For Core alone, omit both settings or use
+`agent_workstation_herdr_service: false` and `agent_workstation_herdr_integrations: []`. Explicit requests
+for either TUI feature without `herdr` fail validation. Core enables lingering for the account. The role
+creates no Core unit or TCP listener and never starts a Core server during installation or checks.
+
+Run `infra connect <target> shell`, then `hc ls` as the coding account. Use `hc run --bg --name work bash`
+to start a shell and `hc attach work` to attach. The default `connect` action and `agents` call the TUI.
+The login probe uses the account's configured shell with `-lc` (Ubuntu's Bash by default). Its profile
+must put `~/.local/bin` first on PATH. If a custom `~/.bash_profile` bypasses
+Ubuntu's `~/.profile`, have it source that file or export `PATH="$HOME/.local/bin:$PATH"`. The role leaves
+startup files alone. For rootless Docker, declare the
+account in `container_engine_rootless_accounts` and leave `container_engine_rootless_login_env` enabled.
+Apply and check verify both command paths in a clean account login and, for those rootless logins, the
+account's runtime directory and Docker socket environment. The check verifies links and versions even when
+no Core session is running.
+
+For migration, add `herdr_core` alongside `herdr` and keep the TUI settings unchanged. The role can
+adopt an account-owned, executable, single-link regular file at `~/.local/bin/herdr-core` only when
+its digest matches `executable_sha256` and the account owns the relative `hc -> herdr-core` link.
+It switches the file atomically. An unrelated file or link stops the run. Reapplying leaves the
+running TUI process, sessions and existing configuration in place. Removing a tool from the list
+stops managing it and leaves its links, services and user state intact. Retire old sessions separately.
 
 ## agent-auth
 
@@ -86,8 +148,8 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_coding_cli_mode` | `pinned` | `pinned` or `external` ([Coding-agent CLIs](#coding-agent-clis)) |
 | `agent_workstation_service_tokens` | `[]` | `{name, env_name}` service tokens every account may store; an account's `service_tokens` add to them |
 | `agent_workstation_default_credential_scopes` | `[{name: default, url: https://github.com}]` | Scopes for an account that declares none |
-| `agent_workstation_enabled_tools` | all eight | Subset of `agent_workstation_tools` keys |
-| `agent_workstation_tools` | current pins | Per tool `{version, sha256, version_check?, commit?}` |
+| `agent_workstation_enabled_tools` | Claude Code, Codex, Cursor Agent, `herdr`, Fresh, lazygit, VS Code CLI | Subset of `agent_workstation_tools` keys; a tool taken off is removed ([Removing a tool](#removing-a-tool-or-a-herdr-integration)) |
+| `agent_workstation_tools` | current pins | Per tool `{version, sha256, executable_sha256?, version_check?, commit?}` |
 | `agent_workstation_tool_sources` | upstream release URLs | Per tool `{url, format, strip, executable, commands, link, wrap}`; `{version}` / `{commit}` placeholders |
 | `agent_workstation_wrapper_env` | self-update off | Environment exported by wrappers |
 | `agent_workstation_root` | `/opt/agent-workstation` | Install root |
@@ -96,12 +158,12 @@ validated. The names come from `agent_workstation_service_tokens` (every account
 | `agent_workstation_share_dir` | `/usr/local/share/agent-workstation` | Browser smoke test and guide |
 | `agent_workstation_config_dir` | `/etc/agent-workstation` | Scope list |
 | `agent_workstation_private_dirs` | tool config dirs | Created 0700 in each home |
-| `agent_workstation_herdr_service` | `true` | Run `herdr server` as a user service (enables lingering) |
+| `agent_workstation_herdr_service` | enabled with `herdr` | Run `herdr server` as a user service (enables lingering) |
 | `agent_workstation_herdr_working_directory` | `%h` | Service working directory of an account without a workspace. Herdr starts in the account's `workspace`, or else in its `dev_workstation_accounts` entry's `workspace` |
 | `agent_workstation_herdr_path` | `~/.local/bin`, `~/.dotnet/tools`, system | Service `PATH` |
 | `agent_workstation_herdr_rootless_docker` | `true` | Export `DOCKER_HOST` for the account's rootless engine |
 | `agent_workstation_herdr_environment_files` | `toolchain.env` in `dev_workstation_config_dir` (`/etc/dev-workstation` when unset) | Absolute paths of environment files the service loads, each optional. Agents started by Herdr run in non-login shells that never read `/etc/profile.d`, so this is how `dev_workstation`'s toolchain environment reaches them. A running console reads a change at its next restart; the check fails while the loaded unit lacks a listed file |
-| `agent_workstation_herdr_integrations` | `[claude, codex, cursor, opencode]` | Integrations installed when not current; their CLIs come from this role (`pinned`) or the account's `PATH` (`external`); set `[]` when Herdr is disabled |
+| `agent_workstation_herdr_integrations` | With `herdr`, the enabled pinned CLIs, or in external mode those of `coding_agent_updates_tools` (Claude Code, Codex and Cursor Agent when unset). Otherwise `[]` | Installs missing integrations and uninstalls the ones taken off the list. Each needs its pinned CLI or a CLI on the account's `PATH` in external mode |
 | `agent_workstation_herdr_config` | onboarding off, resume agents | Written only when absent |
 | `agent_workstation_fresh_defaults` | `{}` | Fresh preferences added under existing ones; the account's values win |
 | `agent_workstation_browser` | `true` | Install and check the shared browser |
@@ -148,7 +210,53 @@ or the signed package index. Cursor publishes no independent digest: record the 
 download at pin time. `--check --diff` shows the tools that would install; the apply installs them beside
 the old version and switches links.
 
+For Core, take the Linux x86_64 archive URL and SHA-256 from the versioned
+[release manifest](https://releases.herdr.dev/core/0.1.23/manifest.json). Compute `executable_sha256`
+on the extracted `herdr-core` after verifying the archive. The role verifies that second digest on
+extraction, repeat apply and check. If replacing the whole tools map, include both digests to enable
+adoption. Without the second digest the role refuses regular files. Keep the two account commands
+in order (`[herdr-core, hc]`) when overriding the sources map.
+
 ## Requirements
 
 `dev_workstation` applied first (accounts, Node). `acl` is installed so tasks can run as the
 unprivileged account. Network access to the tool sources at apply time.
+
+## Shared Codex preferences
+
+Set `agent_workstation_codex_preferences: true` in host or group variables to manage
+`~/.codex/config.toml` for **every** entry in `agent_workstation_accounts`. The default
+`false` skips this control entirely. Turning it off leaves previously applied values in place.
+This is independent of tool selection and works in both `pinned` and `external` modes.
+The normal apply handles new accounts after `dev_workstation` creates them.
+
+| Root key | Requested value |
+|---|---|
+| `approval_policy` | `"on-request"` |
+| `approvals_reviewer` | `"auto_review"` |
+| `project_doc_max_bytes` | At least `262144`, keeping larger integers |
+
+Only the account file is in scope. Comments, profiles, project trust, permissions and sandbox
+settings stay intact. The control never opens credentials, sessions or managed policy files.
+It checks the stored preferences only. Higher-priority policy may still affect running clients.
+
+For existing accounts with the role prerequisites already installed, preview with
+`infra plan <host> -- --tags codex_preferences`. Inspect the account names and proposed
+key assignments. Apply with `infra apply <host> -- --tags codex_preferences` and repeat
+the plan to verify there are no pending assignments. The tag selects this control and
+its guards. Project hooks tagged `always` still run. Use
+`infra check <host> --role agent_workstation` to check the full role read-only.
+Missing or different values fail that check. The target's system Python parses TOML
+as the coding account and returns only the managed assignments needed, omitting old values.
+
+The writer creates a missing directory with mode 0700 and publishes changed files with
+mode 0600. It rejects symlink components, non-regular or multiply linked files, wrong
+ownership or group/other write access on the home, Codex directory or file, malformed
+TOML, conflicting types and edits requiring replacement of a multiline value.
+Correct these conditions before retrying. Apply locks the home and existing file,
+checks identity and timestamps again before atomic replacement, and uses exclusive
+publication for a missing file. Pause other editors during apply. Advisory locks cannot
+exclude an uncooperative writer in the interval between the final check and rename.
+
+Run `python3 collection/tests/codex_preferences_test.py` from the repository root
+to exercise creation, drift, preservation, unsafe paths and concurrent edits in temporary homes.

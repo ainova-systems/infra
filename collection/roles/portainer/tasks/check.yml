@@ -1,0 +1,169 @@
+---
+# Read-only check: the definition, update script, data volume and container match the declared ones, Portainer answers
+# on its status API, and a followed tag is refreshed on time. One assert lists every failed control; the running
+# version, digest and the age of the last refresh are reported.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the container, volume and networks
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Read the definition directory and the update script
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ portainer_base_dir }}"
+    - "{{ portainer__command }}"
+  register: portainer__paths
+
+- name: Read the stored definition and update script
+  ansible.builtin.command:
+    argv: [cat, --, "{{ item }}"]
+  loop:
+    - "{{ portainer__definition }}"
+    - "{{ portainer__command }}"
+  register: portainer__contents
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the status API
+  ansible.builtin.uri:
+    url: "{{ portainer__status_url }}"
+    validate_certs: false
+    timeout: 10
+    return_content: true
+  register: portainer__status
+  failed_when: false
+  check_mode: false
+
+- name: Read the refresh units
+  ansible.builtin.command:
+    argv: [cat, --, "{{ portainer__refresh_unit_dir }}/{{ portainer__refresh_unit }}.{{ item }}"]
+  loop: [service, timer]
+  register: portainer__refresh_unit_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: portainer__refresh | bool
+
+- name: Read the refresh timer state
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ portainer__refresh_unit }}.timer", --property=UnitFileState, --property=ActiveState]
+  register: portainer__refresh_timer_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: portainer__refresh | bool
+
+- name: Read the last successful refresh
+  ansible.builtin.command:
+    argv: [cat, --, "{{ portainer_state_dir }}/checked"]
+  register: portainer__refresh_checked
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: portainer__refresh | bool
+
+- name: Read the host clock
+  ansible.builtin.command:
+    argv: [date, +%s]
+  register: portainer__now
+  changed_when: false
+  check_mode: false
+
+- name: Read the refresh leftovers of a pinned host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ portainer__refresh_unit_dir }}/{{ portainer__refresh_unit }}.timer"
+    - "{{ portainer__refresh_unit_dir }}/{{ portainer__refresh_unit }}.service"
+    - "{{ portainer_state_dir }}"
+  register: portainer__refresh_leftovers
+  when: not (portainer__refresh | bool)
+
+- name: Report the running version
+  ansible.builtin.debug:
+    msg: >-
+      portainer {{ portainer_name }}: version {{ portainer__version }}, image
+      {{ portainer__container.Config.Image | default('none') }}
+      {%- if portainer__refresh | bool %}; follows {{ portainer_image_tag }}:
+      {{ (portainer__recorded.split('@')[-1] ~ ' taken ' ~ portainer__history[-1].time ~ ' (' ~ portainer__taken_hours
+          ~ ' h ago, ' ~ portainer__history[-1].event ~ ')') if portainer__recorded else 'no digest recorded' }};
+      last successful refresh run
+      {{ (portainer__checked_hours ~ ' h ago') if portainer__checked_hours | int >= 0 else 'never' }}
+      {%- else %}; pinned{% endif %}
+  vars:
+    portainer__version: "{{ (portainer__status.json | default({}, true)).Version | default('unknown') }}"
+
+- name: Assert portainer controls
+  ansible.builtin.assert:
+    that:
+      - portainer__failures | length == 0
+    fail_msg: "portainer FAILED: {{ portainer__failures | join('; ') }}"
+    success_msg: "portainer OK: {{ portainer_name }} answers on {{ portainer__status_url }}"
+    quiet: true
+  vars:
+    portainer__dir_stat: "{{ portainer__paths.results[0].stat }}"
+    portainer__script_stat: "{{ portainer__paths.results[1].stat }}"
+    portainer__labels: "{{ portainer__container.Config.Labels | default({}, true) }}"
+    portainer__attached: "{{ (portainer__container.NetworkSettings.Networks | default({}, true)).keys() | list }}"
+    portainer__binding: >-
+      {{ ((portainer__container.HostConfig.PortBindings | default({}, true))[portainer__container_port ~ '/tcp']
+          | default([{}], true))[0] }}
+    portainer__failures_text: >-
+      {{ '' if portainer__dir_stat.isdir | default(false) and portainer__dir_stat.uid == 0 and portainer__dir_stat.mode == '0700'
+         else portainer_base_dir ~ ' is not a root-owned 0700 directory;' }}
+      {{- '' if portainer__definition_stat.stat.isreg | default(false) and portainer__definition_stat.stat.uid == 0
+                and portainer__definition_stat.stat.mode == '0600'
+                and (portainer__contents.results[0].stdout | default('') | trim)
+                    == (lookup('ansible.builtin.template', 'compose.yml.j2') | trim)
+         else ' definition ' ~ portainer__definition ~ ' is missing, not root-owned 0600, or differs from the role;' }}
+      {{- '' if portainer__script_stat.isreg | default(false) and portainer__script_stat.uid == 0
+                and portainer__script_stat.mode == '0755'
+                and (portainer__contents.results[1].stdout | default('') | trim)
+                    == (lookup('ansible.builtin.file', 'portainer-update.sh') | trim)
+         else ' update script ' ~ portainer__command ~ ' is missing, not root-owned 0755, or differs from the role;' }}
+      {{- '' if portainer__volume_exists and portainer__volume_driver == 'local'
+         else ' data volume ' ~ portainer_volume ~ ' is missing or not local;' }}
+      {{- (' container ' ~ portainer_name ~ ' is missing;') if not portainer__container_exists
+         else (' container ' ~ portainer_name ~ ' was not created by this role;') if not portainer__managed
+         else (' container ' ~ portainer_name ~ ' is not running;') if not portainer__running
+         else '' }}
+      {{- '' if not portainer__container_exists or not portainer__managed
+         or (portainer__image_current and portainer__identity_current
+             and portainer__container.HostConfig.RestartPolicy.Name == 'unless-stopped'
+             and portainer__holds_volume
+             and portainer__binding.HostIp | default('') == portainer_publish_address
+             and portainer__binding.HostPort | default('') == portainer_publish_port | string)
+         else ' container ' ~ portainer_name ~ ' runs ' ~ (portainer__container.Config.Image | default('?'))
+              ~ ' or another definition, volume or published address than declared (' ~ portainer__image_ref ~ ');' }}
+      {{- (' network ' ~ (portainer__network_problems | join(', network ')) ~ ';') if portainer__network_problems | length > 0 else '' }}
+      {%- for network in portainer_networks if portainer__container_exists and network not in portainer__attached %}
+       container {{ portainer_name }} is not attached to network {{ network }};
+      {%- endfor %}
+      {{- '' if portainer__status.status | default(-1) == 200 and (portainer__status.json | default({}, true)).Version is defined
+         else ' Portainer does not answer on ' ~ portainer__status_url ~ ' (' ~ (portainer__status.msg | default('no answer')) ~ ');' }}
+      {%- if portainer__refresh | bool %}
+      {{- '' if portainer__refresh_unit_files.results | selectattr('rc', 'equalto', 0) | list | length == 2
+                and (portainer__refresh_unit_files.results[0].stdout | trim) == (lookup('ansible.builtin.template', 'refresh.service.j2') | trim)
+                and (portainer__refresh_unit_files.results[1].stdout | trim) == (lookup('ansible.builtin.template', 'refresh.timer.j2') | trim)
+         else ' the refresh units differ from the role;' }}
+      {{- '' if 'UnitFileState=enabled' in portainer__refresh_timer_state.stdout_lines
+                and 'ActiveState=active' in portainer__refresh_timer_state.stdout_lines
+         else ' the timer ' ~ portainer__refresh_unit ~ '.timer is not enabled and active;' }}
+      {{- '' if portainer__recorded | length > 0 else ' no digest of ' ~ portainer_image_tag ~ ' is recorded;' }}
+      {{- ' the last refresh went back to a previous digest that does not answer either (docker logs ' ~ portainer_name ~ ');'
+         if portainer__refresh_down | bool else '' }}
+      {{- '' if portainer__checked_hours | int >= 0 and portainer__checked_hours | int < portainer_refresh_max_age_hours
+         else ' the last successful refresh run is older than ' ~ portainer_refresh_max_age_hours
+              ~ ' h (journalctl -u ' ~ portainer__refresh_unit ~ '.service);' }}
+      {%- else %}
+      {%- for leftover in portainer__refresh_leftovers.results if leftover.stat.exists %}
+       pinned, but refresh leftover {{ leftover.item }} remains;
+      {%- endfor %}
+      {%- endif %}
+    portainer__failures: "{{ (portainer__failures_text | default('', true)).split(';') | map('trim') | select | list }}"

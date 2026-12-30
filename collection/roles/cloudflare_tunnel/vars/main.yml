@@ -1,0 +1,150 @@
+---
+# Internal, lazily evaluated values. Not inputs: set the documented variables in defaults/main.yml instead.
+
+# A digest-pinned image reference: <registry>/<repo>[:<tag>]@sha256:<64 hex>.
+cloudflare_tunnel__image_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[a-f0-9]{64}$'
+# An image reference by tag, no digest: <registry>/<repo>:<tag> (image refresh).
+cloudflare_tunnel__tag_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$'
+# A refresh window: characters of a systemd calendar expression only, so it cannot break out of its unit line.
+cloudflare_tunnel__window_pattern: '^[A-Za-z0-9*:.,/~ +-]+$'
+# Names Compose accepts as a project and Docker as a container or network. The handover suffix must still fit.
+cloudflare_tunnel__name_pattern: '^[a-z0-9][a-z0-9_-]{0,52}$'
+cloudflare_tunnel__network_pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'
+# Connector arguments never given on the command line, where docker inspect and the process list show them.
+cloudflare_tunnel__secret_arg_pattern: '(?i)(token|cred|secret|passw|key)'
+
+cloudflare_tunnel__refresh: "{{ cloudflare_tunnel_image_tag | length > 0 }}"
+cloudflare_tunnel__image_repo: "{{ cloudflare_tunnel_image_tag | regex_replace(':[^:/]+$', '') }}"
+
+# The definition, and the variables its image and container name are read from: the role and the update script set
+# them for every Compose command. The same definition runs as <name> and, during a version change, <name>-handover.
+cloudflare_tunnel__definition: "{{ cloudflare_tunnel_base_dir }}/compose.yml"
+cloudflare_tunnel__image_env: CLOUDFLARE_TUNNEL_IMAGE
+cloudflare_tunnel__container_env: CLOUDFLARE_TUNNEL_CONTAINER
+cloudflare_tunnel__handover: "{{ cloudflare_tunnel_name }}-handover"
+
+# The token: a root-only file on the host, mounted read-only where cloudflared reads it with --token-file.
+cloudflare_tunnel__token_file: "{{ cloudflare_tunnel_base_dir }}/token"
+cloudflare_tunnel__token_path: /etc/cloudflared/token
+# Read from the controller environment at run time (the host's declared secret). Never stored but in the file.
+cloudflare_tunnel__token: "{{ lookup('ansible.builtin.env', cloudflare_tunnel_token_env) }}"
+
+# The connector's command after the image's entrypoint (cloudflared --no-autoupdate).
+cloudflare_tunnel__command: >-
+  {{ ['tunnel', '--metrics', '0.0.0.0:' ~ cloudflare_tunnel_metrics_port] + cloudflare_tunnel_extra_args
+     + ['run', '--token-file', cloudflare_tunnel__token_path] }}
+
+# The update script every version change runs, on apply and from the refresh timer.
+cloudflare_tunnel__script: /usr/local/libexec/cloudflare-tunnel-update
+cloudflare_tunnel__refresh_unit: "cloudflare-tunnel-refresh-{{ cloudflare_tunnel_name }}"
+cloudflare_tunnel__refresh_unit_dir: /etc/systemd/system
+# Arguments of the update script before its mode, shared by apply and the refresh unit.
+cloudflare_tunnel__script_args:
+  - "{{ cloudflare_tunnel_name }}"
+  - "{{ cloudflare_tunnel_base_dir }}"
+  - "{{ cloudflare_tunnel_metrics_port }}"
+  - "{{ cloudflare_tunnel_ready_timeout }}"
+
+# Identity of the definition: the container carries it as the label infra.identity, and any change recreates it. The
+# image is not part of it: the digest moves through the script, the followed tag through the label infra.image-tag.
+cloudflare_tunnel__identity: >-
+  {{ lookup('ansible.builtin.template', 'compose.yml.j2', template_vars={'cloudflare_tunnel__identity_render': true})
+     | hash('sha256') }}
+
+# Probe results (tasks/probe.yml), interpreted.
+cloudflare_tunnel__container_exists: "{{ cloudflare_tunnel__container_info.rc == 0 }}"
+cloudflare_tunnel__container: >-
+  {{ (cloudflare_tunnel__container_info.stdout | from_json)[0] if cloudflare_tunnel__container_info.rc == 0 else {} }}
+cloudflare_tunnel__running: >-
+  {{ cloudflare_tunnel__container_exists and (cloudflare_tunnel__container.State.Running | default(false)) }}
+cloudflare_tunnel__managed: >-
+  {{ (cloudflare_tunnel__container.Config.Labels | default({}, true)).get('infra.managed-by', '') == 'cloudflare_tunnel' }}
+cloudflare_tunnel__foreign: "{{ cloudflare_tunnel__container_exists and not cloudflare_tunnel__managed }}"
+cloudflare_tunnel__identity_current: >-
+  {{ cloudflare_tunnel__container_exists and cloudflare_tunnel__managed
+     and (cloudflare_tunnel__container.Config.Labels | default({}, true)).get('infra.identity', '')
+         == cloudflare_tunnel__identity }}
+cloudflare_tunnel__handover_exists: "{{ cloudflare_tunnel__handover_info.rc == 0 }}"
+
+# Declared networks, as docker network inspect reads them: missing, of another driver, or an overlay network a plain
+# container cannot join.
+cloudflare_tunnel__network_problems: >-
+  {%- set ns = namespace(out=[]) -%}
+  {%- for r in cloudflare_tunnel__network_info.results | default([]) -%}
+  {%-   if r.rc != 0 -%}
+  {%-     set ns.out = ns.out + [r.item ~ ' does not exist'] -%}
+  {%-   else -%}
+  {%-     set n = (r.stdout | from_json)[0] -%}
+  {%-     if n.Driver not in ['bridge', 'overlay'] -%}
+  {%-       set ns.out = ns.out + [r.item ~ ' has driver ' ~ n.Driver ~ ', not bridge or overlay'] -%}
+  {%-     elif n.Driver == 'overlay' and not (n.Attachable | default(false)) -%}
+  {%-       set ns.out = ns.out + [r.item ~ ' is an overlay network that is not attachable'] -%}
+  {%-     endif -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.out }}
+
+# The connector's address on its own network, where the host reaches /ready.
+cloudflare_tunnel__ip: >-
+  {{ ((cloudflare_tunnel__container.NetworkSettings.Networks | default({}, true))[cloudflare_tunnel_name ~ '_default']
+      | default({}, true)).IPAddress | default('') }}
+cloudflare_tunnel__ready_url: "http://{{ cloudflare_tunnel__ip }}:{{ cloudflare_tunnel_metrics_port }}/ready"
+
+# Image refresh state, interpreted. The history holds one line per digest taken:
+# "<epoch> <UTC time> <tag reference> <repository>@sha256:<digest> <event>"; the last line of the followed tag names the
+# digest the container runs. Lines of another tag (the tag was changed) do not count.
+cloudflare_tunnel__history: >-
+  {%- set ns = namespace(lines=[]) -%}
+  {%- for line in cloudflare_tunnel__refresh_history.stdout_lines | default([]) -%}
+  {%-   set f = line.split() -%}
+  {%-   if f | length == 5 and f[0] is match('^[0-9]+$') and f[2] == cloudflare_tunnel_image_tag
+          and f[3] is match(cloudflare_tunnel__image_pattern) and f[3].startswith(cloudflare_tunnel__image_repo ~ '@sha256:') -%}
+  {%-     set ns.lines = ns.lines + [{'epoch': f[0] | int, 'time': f[1], 'image': f[3], 'event': f[4]}] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.lines }}
+cloudflare_tunnel__recorded: >-
+  {{ (cloudflare_tunnel__history | last).image if cloudflare_tunnel__history | length > 0 else '' }}
+# The last refresh went back to a previous digest that was not ready either.
+cloudflare_tunnel__refresh_down: >-
+  {{ (cloudflare_tunnel__history | last | default({})).event | default('') == 'rollback-not-ready' }}
+# Repository names Docker prints without the default registry and its library/ namespace.
+cloudflare_tunnel__repo_key: >-
+  {{ cloudflare_tunnel__image_repo | regex_replace('^docker[.]io/', '') | regex_replace('^library/', '') }}
+# Digest of the tag pulled on a first apply (no digest recorded yet), from the image's RepoDigests.
+cloudflare_tunnel__pulled: >-
+  {%- set ns = namespace(found='') -%}
+  {%- if (cloudflare_tunnel__refresh_pulled.rc | default(1)) == 0 -%}
+  {%-   for ref in (cloudflare_tunnel__refresh_pulled.stdout | from_json)[0].RepoDigests | default([], true) -%}
+  {%-     if ns.found == '' and (ref.split('@')[0] | regex_replace('^docker[.]io/', '') | regex_replace('^library/', ''))
+            == cloudflare_tunnel__repo_key and ref.split('@')[-1] is match('^sha256:[a-f0-9]{64}$') -%}
+  {%-       set ns.found = cloudflare_tunnel__image_repo ~ '@' ~ ref.split('@')[-1] -%}
+  {%-     endif -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {{ ns.found }}
+# Image the container runs: the pin, or the recorded digest of the followed tag (the one just pulled on a first
+# apply). Only a dry run of a first apply, which pulls nothing, falls back to the tag itself.
+cloudflare_tunnel__image_ref: >-
+  {{ (cloudflare_tunnel__recorded or cloudflare_tunnel__pulled or cloudflare_tunnel_image_tag)
+     if cloudflare_tunnel__refresh | bool else cloudflare_tunnel_image }}
+cloudflare_tunnel__image_current: >-
+  {{ (cloudflare_tunnel__container.Config.Image | default('')) == cloudflare_tunnel__image_ref }}
+# The container is what the role declares and reads the current token: nothing to change.
+cloudflare_tunnel__current: >-
+  {{ cloudflare_tunnel__running and cloudflare_tunnel__identity_current and cloudflare_tunnel__image_current
+     and not ((cloudflare_tunnel__token_written | default({})) is changed) }}
+# Check: whole hours since the recorded digest was taken and since the last successful refresh run; -1 when none.
+cloudflare_tunnel__taken_hours: >-
+  {{ (((cloudflare_tunnel__now.stdout | trim | int) - cloudflare_tunnel__history[-1].epoch) // 3600)
+     if cloudflare_tunnel__history | length > 0 else -1 }}
+cloudflare_tunnel__checked_hours: >-
+  {{ (((cloudflare_tunnel__now.stdout | trim | int) - (cloudflare_tunnel__refresh_checked.stdout | trim | int)) // 3600)
+     if (cloudflare_tunnel__refresh_checked.rc | default(1)) == 0
+        and (cloudflare_tunnel__refresh_checked.stdout | trim) is match('^[0-9]+$') else -1 }}
+# First apply of a following host: append the pulled digest to the history in the update script's format, mark the
+# run successful, and print it to the journal. Arguments: tag, image@digest, state directory, name.
+cloudflare_tunnel__record_first: >-
+  printf '%s %s %s %s first-apply\n' "$(date +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >> "$3/history"
+  && date +%s > "$3/checked"
+  && logger -t cloudflare-tunnel-update "cloudflare-tunnel-update $4: first-apply: took $2"

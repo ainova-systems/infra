@@ -1,0 +1,141 @@
+---
+# Internal, lazily evaluated values. Not inputs: set the documented variables in defaults/main.yml instead.
+
+# A digest-pinned image reference: <registry>/<repo>[:<tag>]@sha256:<64 hex>.
+portainer__image_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[a-f0-9]{64}$'
+# An image reference by tag, no digest: <registry>/<repo>:<tag> (image refresh).
+portainer__tag_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$'
+# A refresh window: characters of a systemd calendar expression only, so it cannot break out of its unit line.
+portainer__window_pattern: '^[A-Za-z0-9*:.,/~ +-]+$'
+# Names Compose accepts as a project and Docker as a container, volume or network.
+portainer__name_pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'
+portainer__volume_pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'
+portainer__network_pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'
+portainer__ipv4_pattern: '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+# Server arguments never given on the command line, where docker inspect and the process list show them.
+portainer__secret_arg_pattern: '(?i)(passw|secret|token|key)'
+
+portainer__refresh: "{{ portainer_image_tag | length > 0 }}"
+portainer__image_repo: "{{ portainer_image_tag | regex_replace(':[^:/]+$', '') }}"
+
+# The definition, and the variable its image is read from: the role and the update script set it for every Compose
+# command, to the pin or to the digest of the followed tag recorded last.
+portainer__definition: "{{ portainer_base_dir }}/compose.yml"
+portainer__image_env: PORTAINER_IMAGE
+portainer__data_path: /data
+portainer__container_port: 9443
+
+# The update script every version change runs, on apply and from the refresh timer.
+portainer__command: /usr/local/libexec/portainer-update
+portainer__refresh_unit: "portainer-refresh-{{ portainer_name }}"
+portainer__refresh_unit_dir: /etc/systemd/system
+
+# The status API as the host reaches it: a wildcard publish answers on loopback.
+portainer__status_host: "{{ '127.0.0.1' if portainer_publish_address == '0.0.0.0' else portainer_publish_address }}"
+portainer__status_url: "https://{{ portainer__status_host }}:{{ portainer_publish_port }}/api/system/status"
+
+# Arguments of the update script before its mode, shared by apply and the refresh unit.
+portainer__script_args:
+  - "{{ portainer_name }}"
+  - "{{ portainer_base_dir }}"
+  - "{{ portainer_volume }}"
+  - "{{ portainer_backup_dir }}"
+  - "{{ portainer_backup_keep }}"
+  - "{{ portainer_answer_timeout }}"
+  - "{{ portainer__status_url }}"
+
+# Identity of the definition: the container carries it as the label infra.identity, and any change recreates it. The
+# image is not part of it: the digest moves through the script, the followed tag through the label infra.image-tag.
+portainer__identity: >-
+  {{ lookup('ansible.builtin.template', 'compose.yml.j2', template_vars={'portainer__identity_render': true}) | hash('sha256') }}
+
+# Probe results (tasks/probe.yml), interpreted.
+portainer__volume_exists: "{{ portainer__volume_info.rc == 0 }}"
+portainer__volume_driver: >-
+  {{ (portainer__volume_info.stdout | from_json)[0].Driver if portainer__volume_info.rc == 0 else '' }}
+portainer__container_exists: "{{ portainer__container_info.rc == 0 }}"
+portainer__container: >-
+  {{ (portainer__container_info.stdout | from_json)[0] if portainer__container_info.rc == 0 else {} }}
+portainer__running: "{{ portainer__container_exists and (portainer__container.State.Running | default(false)) }}"
+portainer__managed: >-
+  {{ (portainer__container.Config.Labels | default({}, true)).get('infra.managed-by', '') == 'portainer' }}
+portainer__foreign: "{{ portainer__container_exists and not portainer__managed }}"
+portainer__identity_current: >-
+  {{ portainer__container_exists and portainer__managed
+     and (portainer__container.Config.Labels | default({}, true)).get('infra.identity', '') == portainer__identity }}
+# The container mounts the declared volume at /data: the only foreign container adopt replaces.
+portainer__holds_volume: >-
+  {{ portainer__container.Mounts | default([], true)
+     | selectattr('Destination', 'equalto', portainer__data_path)
+     | selectattr('Name', 'defined') | selectattr('Name', 'equalto', portainer_volume) | list | length == 1 }}
+
+# Declared networks, as docker network inspect reads them: missing, of another driver, or an overlay network a plain
+# container cannot join.
+portainer__network_problems: >-
+  {%- set ns = namespace(out=[]) -%}
+  {%- for r in portainer__network_info.results | default([]) -%}
+  {%-   if r.rc != 0 -%}
+  {%-     set ns.out = ns.out + [r.item ~ ' does not exist'] -%}
+  {%-   else -%}
+  {%-     set n = (r.stdout | from_json)[0] -%}
+  {%-     if n.Driver not in ['bridge', 'overlay'] -%}
+  {%-       set ns.out = ns.out + [r.item ~ ' has driver ' ~ n.Driver ~ ', not bridge or overlay'] -%}
+  {%-     elif n.Driver == 'overlay' and not (n.Attachable | default(false)) -%}
+  {%-       set ns.out = ns.out + [r.item ~ ' is an overlay network that is not attachable'] -%}
+  {%-     endif -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.out }}
+
+# Image refresh state, interpreted. The history holds one line per digest taken:
+# "<epoch> <UTC time> <tag reference> <repository>@sha256:<digest> <event>"; the last line of the followed tag names the
+# digest the container runs. Lines of another tag (the tag was changed) do not count.
+portainer__history: >-
+  {%- set ns = namespace(lines=[]) -%}
+  {%- for line in portainer__refresh_history.stdout_lines | default([]) -%}
+  {%-   set f = line.split() -%}
+  {%-   if f | length == 5 and f[0] is match('^[0-9]+$') and f[2] == portainer_image_tag
+          and f[3] is match(portainer__image_pattern) and f[3].startswith(portainer__image_repo ~ '@sha256:') -%}
+  {%-     set ns.lines = ns.lines + [{'epoch': f[0] | int, 'time': f[1], 'image': f[3], 'event': f[4]}] -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ ns.lines }}
+portainer__recorded: "{{ (portainer__history | last).image if portainer__history | length > 0 else '' }}"
+# The last refresh went back to a previous digest that did not answer either.
+portainer__refresh_down: >-
+  {{ (portainer__history | last | default({})).event | default('') == 'rollback-not-answering' }}
+# Repository names Docker prints without the default registry and its library/ namespace.
+portainer__repo_key: "{{ portainer__image_repo | regex_replace('^docker[.]io/', '') | regex_replace('^library/', '') }}"
+# Digest of the tag pulled on a first apply (no digest recorded yet), from the image's RepoDigests.
+portainer__pulled: >-
+  {%- set ns = namespace(found='') -%}
+  {%- if (portainer__refresh_pulled.rc | default(1)) == 0 -%}
+  {%-   for ref in (portainer__refresh_pulled.stdout | from_json)[0].RepoDigests | default([], true) -%}
+  {%-     if ns.found == '' and (ref.split('@')[0] | regex_replace('^docker[.]io/', '') | regex_replace('^library/', ''))
+            == portainer__repo_key and ref.split('@')[-1] is match('^sha256:[a-f0-9]{64}$') -%}
+  {%-       set ns.found = portainer__image_repo ~ '@' ~ ref.split('@')[-1] -%}
+  {%-     endif -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {{ ns.found }}
+# Image the container runs: the pin, or the recorded digest of the followed tag (the one just pulled on a first
+# apply). Only a dry run of a first apply, which pulls nothing, falls back to the tag itself.
+portainer__image_ref: >-
+  {{ (portainer__recorded or portainer__pulled or portainer_image_tag) if portainer__refresh | bool else portainer_image }}
+portainer__image_current: "{{ (portainer__container.Config.Image | default('')) == portainer__image_ref }}"
+# The container is what the role declares: nothing to change.
+portainer__current: >-
+  {{ portainer__running and portainer__identity_current and portainer__image_current }}
+# Check: whole hours since the recorded digest was taken and since the last successful refresh run; -1 when none.
+portainer__taken_hours: >-
+  {{ (((portainer__now.stdout | trim | int) - portainer__history[-1].epoch) // 3600) if portainer__history | length > 0 else -1 }}
+portainer__checked_hours: >-
+  {{ (((portainer__now.stdout | trim | int) - (portainer__refresh_checked.stdout | trim | int)) // 3600)
+     if (portainer__refresh_checked.rc | default(1)) == 0 and (portainer__refresh_checked.stdout | trim) is match('^[0-9]+$')
+     else -1 }}
+# First apply of a following host: append the pulled digest to the history in the update script's format, mark the
+# run successful, and print it to the journal. Arguments: tag, image@digest, state directory, name.
+portainer__record_first: >-
+  printf '%s %s %s %s first-apply\n' "$(date +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >> "$3/history"
+  && date +%s > "$3/checked"
+  && logger -t portainer-update "portainer-update $4: first-apply: took $2"

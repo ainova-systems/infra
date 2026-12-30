@@ -1,0 +1,46 @@
+---
+# Root-owned leftovers of tools taken off agent_workstation_enabled_tools, after every account dropped its links:
+# their wrappers, the /usr/local/bin links that point into this role and every version directory. A running process
+# keeps its open binary until it ends.
+
+- name: Remove the wrappers of removed tools
+  ansible.builtin.file:
+    path: "{{ agent_workstation_wrapper_dir }}/{{ item.command }}"
+    state: absent
+  loop: "{{ agent_workstation__removed_commands | selectattr('wrap') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Read the system command links of removed tools
+  ansible.builtin.stat:
+    path: /usr/local/bin/{{ item.command }}
+    follow: false
+    get_checksum: false
+  register: agent_workstation__removed_system_links
+  loop: "{{ agent_workstation__removed_commands | selectattr('link', 'equalto', 'system') | list }}"
+  loop_control:
+    label: "{{ item.command }}"
+
+- name: Remove the system command links of removed tools
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: absent
+  loop: >-
+    {{ agent_workstation__removed_system_links.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk')
+       | selectattr('stat.lnk_target', 'match', agent_workstation__managed_link) | list }}
+  loop_control:
+    label: "{{ item.item.command }}"
+
+- name: Read the tool directories
+  ansible.builtin.command:
+    argv: [find, "{{ agent_workstation_root }}/tools/", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+  register: agent_workstation__tool_dirs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remove the version directories of removed tools
+  ansible.builtin.file:
+    path: "{{ agent_workstation_root }}/tools/{{ item }}"
+    state: absent
+  loop: "{{ agent_workstation__removed_dirs }}"

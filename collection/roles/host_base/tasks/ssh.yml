@@ -1,0 +1,133 @@
+---
+# Key-only SSH, the coding accounts' logins and the reload. Imported by main.yml after the admin keys.
+
+# devsec.hardening moves sshd off socket activation by masking ssh.socket, then removes the socket's RequiredBy link
+# without a daemon reload. Where that link exists (Ubuntu since 23.04), systemd stops sshd together with the
+# masked socket and refuses to start it again: the host loses SSH. Disabling the socket first (links removed,
+# daemon reloaded) and enabling the service leaves sshd running through that switch and after a reboot.
+- name: Read the socket requirement of the SSH service
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ssh.service.requires/ssh.socket
+    follow: false
+  register: host_base__ssh_socket_requirement
+
+- name: Detach the SSH service from its socket before the hardening masks it
+  when: host_base__ssh_socket_requirement.stat.exists
+  block:
+    - name: Disable the SSH socket and reload systemd
+      ansible.builtin.systemd_service:
+        name: ssh.socket
+        enabled: false
+        daemon_reload: true
+
+    - name: Enable the SSH service at boot
+      ansible.builtin.systemd_service:
+        name: ssh.service
+        enabled: true
+
+# Coding accounts log in as themselves with keys only root can change. Their files are written before the
+# configuration that reads them, so a key that logs in today still does after the reload.
+- name: Create the directory of the coding accounts' login keys
+  ansible.builtin.file:
+    path: "{{ host_base__coding_keys_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the login keys of each coding account
+  ansible.builtin.copy:
+    dest: "{{ host_base__coding_keys_dir }}/{{ item.name }}"
+    content: "{{ host_base__coding_files[item.name] }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ host_base__coding }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# ssh_hardening's own handler restarts sshd; its condition reads false once this role has taken the reload over
+# below, so the handler is skipped and sshd is reloaded after a syntax test instead.
+- name: Harden SSH to key-only login
+  ansible.builtin.include_role:
+    name: devsec.hardening.ssh_hardening
+  vars:
+    ssh_server_enabled: "{{ not (host_base__sshd_reload_owned | default(false)) }}"
+    ssh_server_match_user: "{{ host_base__match_user }}"
+    ssh_server_hardening: true
+    ssh_client_hardening: false
+    ssh_server_ports:
+      - "{{ host_base_ssh_port | string }}"
+    ssh_permit_root_login: "no"
+    ssh_server_password_login: false
+    ssh_challengeresponseauthentication: false
+    ssh_allow_users: "{{ host_base__ssh_users | join(' ') }}"
+    ssh_allow_tcp_forwarding: "{{ host_base__tcp_forwarding }}"
+    ssh_allow_agent_forwarding: "{{ host_base_ssh_allow_agent_forwarding }}"
+
+- name: Take the SSH reload over from ssh_hardening
+  ansible.builtin.set_fact:
+    host_base__sshd_reload_owned: true
+
+- name: Read the SSH server configuration
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop: "{{ host_base__sshd_files }}"
+  register: host_base__sshd_stat
+
+- name: Read the SSH server configuration last reloaded
+  ansible.builtin.command:
+    argv: [cat, "{{ host_base__state_dir }}/sshd-reloaded"]
+  register: host_base__sshd_reloaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# A run that wrote the configuration but stopped before the reload leaves the record behind, so the next run reloads.
+- name: Reload sshd with the configuration written
+  when:
+    - host_base__sshd_reloaded.stdout | default('') | trim != host_base__sshd_digest
+    - not ansible_check_mode
+  block:
+    - name: Test the SSH server configuration
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+
+    # Reload keeps every open session and the listener; it starts sshd when it is not running.
+    - name: Reload sshd
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ host_base__state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Record the configuration sshd was reloaded with
+      ansible.builtin.copy:
+        dest: "{{ host_base__state_dir }}/sshd-reloaded"
+        content: "{{ host_base__sshd_digest }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Find login key files of accounts that are no longer coding accounts
+  ansible.builtin.find:
+    paths: "{{ host_base__coding_keys_dir }}"
+    file_type: any
+    hidden: true
+  register: host_base__coding_key_files
+
+- name: Remove login key files of accounts that are no longer coding accounts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ host_base__coding_key_files.files | map(attribute='path')
+       | reject('in', host_base__coding_names | map('regex_replace', '^', host_base__coding_keys_dir ~ '/') | list) | list }}

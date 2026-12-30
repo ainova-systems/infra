@@ -4,4 +4,6 @@
     name: intelligence-cli-update.timer
     state: restarted
     daemon_reload: true
-  when: dev_workstation_intelligence_update_enabled | bool
+  when:
+    - dev_workstation_intelligence_update_enabled | bool
+    - not dev_workstation__timer_pending | bool

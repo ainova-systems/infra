@@ -4,6 +4,11 @@
 - name: Probe {{ github_actions_runner__name }}
   ansible.builtin.include_tasks: probe.yml
 
+# A pinned or removed instance keeps no refresh timer and no refresh state.
+- name: Leave the image refresh of {{ github_actions_runner__name }}
+  ansible.builtin.include_tasks: refresh_leave.yml
+  when: not (github_actions_runner__refresh | bool) or github_actions_runner__state == 'absent'
+
 - name: Converge {{ github_actions_runner__name ~ ' to ' ~ github_actions_runner__state }}
   when: github_actions_runner__state != 'absent'
   block:
@@ -23,11 +28,15 @@
           - >-
             not github_actions_runner__busy
             or (github_actions_runner__state == 'present' and github_actions_runner__identity_current
-                and not github_actions_runner__resources_lowered)
+                and github_actions_runner__image_current and not github_actions_runner__resources_lowered)
         fail_msg: >-
           {{ github_actions_runner__name }} is running a job and this change would recreate, replace or stop it, or
           lower its limits. Apply again when the runner is idle.
         quiet: true
+
+    - name: Take the recorded digest of {{ github_actions_runner__name }}
+      ansible.builtin.include_tasks: refresh_digest.yml
+      when: github_actions_runner__refresh | bool
 
     - name: Write the definition of {{ github_actions_runner__name }}
       ansible.builtin.template:
@@ -37,6 +46,8 @@
         group: "{{ github_actions_runner__def_gid }}"
         mode: "{{ github_actions_runner__file_mode }}"
         validate: docker compose --file %s config --quiet
+      # A following definition reads its image from the environment.
+      environment: "{{ {github_actions_runner__image_env: github_actions_runner__image_ref} }}"
 
     - name: Replace the adopted container of {{ github_actions_runner__name }}
       ansible.builtin.include_tasks: retire_foreign.yml
@@ -67,15 +78,20 @@
         docker_host: "{{ github_actions_runner__docker_host if github_actions_runner__rootless else omit }}"
         state: "{{ 'present' if github_actions_runner__state == 'present' else 'stopped' }}"
         pull: missing
-        recreate: "{{ 'never' if github_actions_runner__identity_current else 'auto' }}"
+        recreate: >-
+          {{ 'never' if github_actions_runner__identity_current and github_actions_runner__image_current else 'auto' }}
         remove_orphans: true
         wait: "{{ github_actions_runner__state == 'present' }}"
         wait_timeout: "{{ github_actions_runner_wait_timeout }}"
       become: true
       become_user: "{{ github_actions_runner__module_user }}"
-      environment: "{{ github_actions_runner__module_env }}"
+      environment: "{{ github_actions_runner__compose_env }}"
       # In check mode a new definition is not on disk yet, so Compose has nothing to read.
       when: github_actions_runner__definition_stat.stat.exists or not ansible_check_mode
+
+    - name: Schedule the image refresh of {{ github_actions_runner__name }}
+      ansible.builtin.include_tasks: refresh_timer.yml
+      when: github_actions_runner__refresh | bool
 
 - name: Remove {{ github_actions_runner__name }}
   when: github_actions_runner__state == 'absent'
@@ -122,7 +138,7 @@
         state: stopped
       become: true
       become_user: "{{ github_actions_runner__module_user }}"
-      environment: "{{ github_actions_runner__module_env }}"
+      environment: "{{ github_actions_runner__compose_env }}"
       when:
         - github_actions_runner__running
         - github_actions_runner__managed
@@ -144,7 +160,7 @@
         remove_volumes: "{{ github_actions_runner__purge }}"
       become: true
       become_user: "{{ github_actions_runner__module_user }}"
-      environment: "{{ github_actions_runner__module_env }}"
+      environment: "{{ github_actions_runner__compose_env }}"
       when:
         - >-
           (github_actions_runner__container_exists and github_actions_runner__managed)

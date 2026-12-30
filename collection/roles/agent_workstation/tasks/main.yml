@@ -2,6 +2,7 @@
 # Apply. Idempotent; stops on the first unexpected state instead of repairing around it.
 
 - name: Assert supported platform
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - ansible_facts.distribution == 'Ubuntu'
@@ -11,26 +12,21 @@
     quiet: true
 
 - name: Assert inputs
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
+      - agent_workstation_codex_preferences is boolean
       - agent_workstation_accounts | length > 0
       - agent_workstation_accounts | map(attribute='name') | unique | length == agent_workstation_accounts | length
-      - agent_workstation_coding_cli_mode in ['pinned', 'external']
-      - >-
-        agent_workstation_coding_cli_mode == 'pinned'
-        or agent_workstation_enabled_tools | intersect(agent_workstation__coding_tools) | length == 0
       - agent_workstation_service_tokens is sequence and agent_workstation_service_tokens is not string
-      - agent_workstation_enabled_tools | difference(agent_workstation_tools.keys() | list) | length == 0
-      - agent_workstation_enabled_tools | difference(agent_workstation_tool_sources.keys() | list) | length == 0
       - agent_workstation_root is match('^/[A-Za-z0-9._/-]+$')
       - agent_workstation_playwright_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
       - agent_workstation_playwright_integrity is match('^sha512-[A-Za-z0-9+/]+=*$')
-    fail_msg: >-
-      agent_workstation inputs are incomplete or inconsistent (in external coding-CLI mode no coding-agent CLI may be
-      enabled here); see the role README
+    fail_msg: agent_workstation inputs are incomplete or inconsistent, see the role README
     quiet: true
 
 - name: Assert account entries
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - item is mapping
@@ -101,56 +97,16 @@
   loop_control:
     label: "{{ item.name }}"
 
-- name: Assert tool pins
-  ansible.builtin.assert:
-    that:
-      - item.version is match('^[0-9][0-9A-Za-z.+-]*$')
-      - item.sha256 is match('^[a-f0-9]{64}$')
-      - item.url is match('^https://')
-      - item.url is not search('[\x7b\x7d]')
-      - item.format in ['binary', 'tar.gz', 'deb']
-      - item.link in ['system', 'account']
-      - item.executable is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
-    fail_msg: "tool {{ item.name }} needs a concrete version, a sha256 digest and an https source"
-    quiet: true
-  loop: "{{ agent_workstation__tools }}"
-  loop_control:
-    label: "{{ item.name }}"
-
-# pinned: each integration's CLI is one this role installs. external: the CLI comes from another role and is
-# resolved on the account's PATH before its integration is installed (tasks/account.yml).
-- name: Assert Herdr integrations have their CLIs
-  ansible.builtin.assert:
-    that:
-      - "'herdr' in agent_workstation_enabled_tools"
-      - agent_workstation_herdr_integrations | difference(agent_workstation__herdr_runtime_tools.keys() | list) | length == 0
-      - >-
-        agent_workstation_coding_cli_mode == 'external'
-        or agent_workstation_herdr_integrations
-           | map('extract', agent_workstation__herdr_runtime_tools)
-           | difference(agent_workstation_enabled_tools) | length == 0
-    fail_msg: >-
-      every Herdr integration needs herdr enabled and a known runtime ({{ agent_workstation__herdr_runtime_tools.keys()
-      | join(', ') }}); in pinned mode also the matching CLI enabled here
-    quiet: true
-  when: agent_workstation_herdr_service or agent_workstation_herdr_integrations | length > 0
-
-- name: Assert Herdr environment files are absolute paths
-  ansible.builtin.assert:
-    that:
-      - agent_workstation_herdr_environment_files is sequence
-      - agent_workstation_herdr_environment_files is not string
-      - >-
-        agent_workstation_herdr_environment_files | map('string')
-        | reject('match', '^/[A-Za-z0-9_./-]+$') | list | length == 0
-    fail_msg: agent_workstation_herdr_environment_files is a list of absolute paths of letters, digits, '_', '.', '/' and '-'
-    quiet: true
+- name: Validate tool selection and pins
+  ansible.builtin.import_tasks: validate-tools.yml
 
 - name: Read coding accounts
+  tags: [codex_preferences]
   ansible.builtin.getent:
     database: passwd
 
 - name: Assert coding accounts exist and are not root
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       - item.name in ansible_facts.getent_passwd
@@ -162,6 +118,7 @@
     label: "{{ item.name }}"
 
 - name: Read sudo rights of coding accounts
+  tags: [codex_preferences]
   ansible.builtin.command:
     argv: [sudo, -l, -U, "{{ item.name }}"]
   environment:
@@ -175,6 +132,7 @@
     label: "{{ item.name }}"
 
 - name: Assert coding accounts cannot run sudo
+  tags: [codex_preferences]
   ansible.builtin.assert:
     that:
       # Some sudo implementations exit 0 on a denied listing; require the denial text.
@@ -193,6 +151,12 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
+
+- name: Configure account Codex preferences
+  ansible.builtin.import_tasks: codex-preferences.yml
+  vars:
+    agent_workstation__preferences_mode: "{{ 'plan' if ansible_check_mode else 'apply' }}"
+  tags: [codex_preferences]
 
 - name: Create root-owned tool directories
   ansible.builtin.file:
@@ -286,3 +250,6 @@
   loop_control:
     loop_var: agent_workstation__account
     label: "{{ agent_workstation__account.name }}"
+
+- name: Remove tools taken off agent_workstation_enabled_tools
+  ansible.builtin.import_tasks: remove.yml

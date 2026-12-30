@@ -21,6 +21,12 @@
     - name: Import swarm_node
       ansible.builtin.import_role:
         name: ainova.infra.swarm_node
+    - name: Import portainer
+      ansible.builtin.import_role:
+        name: ainova.infra.portainer
+    - name: Import cloudflare_tunnel
+      ansible.builtin.import_role:
+        name: ainova.infra.cloudflare_tunnel
     - name: Import dev_workstation
       ansible.builtin.import_role:
         name: ainova.infra.dev_workstation
@@ -72,6 +78,14 @@
     - name: Check swarm_node
       ansible.builtin.import_role:
         name: ainova.infra.swarm_node
+        tasks_from: check
+    - name: Check portainer
+      ansible.builtin.import_role:
+        name: ainova.infra.portainer
+        tasks_from: check
+    - name: Check cloudflare_tunnel
+      ansible.builtin.import_role:
+        name: ainova.infra.cloudflare_tunnel
         tasks_from: check
     - name: Check dev_workstation
       ansible.builtin.import_role:

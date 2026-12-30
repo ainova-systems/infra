@@ -1,0 +1,25 @@
+# Weekly version updates for every ecosystem Dependabot reads here. The collections in collection/requirements.yml
+# are pinned by commit and are not among them (decisions/0008-collections-pinned-by-commit-without-galaxy.md).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /cli
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /collection
+    schedule:
+      interval: weekly
+    ignore:
+      # ansible-core 2.21 is the newest line that runs on the control container's Python 3.12: only its patch
+      # releases. update-types never holds back a security update.
+      - dependency-name: ansible-core
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+  - package-ecosystem: docker
+    directory: /container
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

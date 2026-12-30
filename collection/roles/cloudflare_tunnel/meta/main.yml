@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: cloudflare_tunnel
+  namespace: ainova
+  author: Ainova Systems
+  description: The Cloudflare tunnel connector as a Compose container on the rootful daemon, token in a root-only file, updated without a gap
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+        - noble
+  galaxy_tags: [docker, cloudflare, tunnel, compose]
+# Needs the rootful Docker Engine with the Compose plugin from container_engine first; on a Swarm manager, apply
+# after swarm_node. The networks it joins belong to the stacks that use them.
+dependencies: []

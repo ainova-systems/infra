@@ -82,6 +82,119 @@
           client.close()
       except OSError:
           pass
+    # Stand-in for the Docker client the refresh script calls: answers from files under $LOCAL_PROBES_FAKE.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      echo "$*" >> "$f/calls"
+      case "$1" in
+        container)
+          case "$4" in
+            *Running*) cat "$f/running" ;;
+            *Config.Image*) cat "$f/image" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        pull) [ ! -e "$f/pull-fails" ] ;;
+        image)
+          case "$2" in
+            inspect) cat "$f/repo-digests" ;;
+            tag) echo "$3 $4" >> "$f/tagged" ;;
+            rm) echo "$3" >> "$f/removed" ;;
+          esac ;;
+        top)
+          # Docker refuses a ps format without the PID column.
+          case "$4" in pid,*) ;; *) echo "Couldn't find PID field in ps output" >&2; exit 1 ;; esac
+          echo "PID ARGS"
+          if [ -e "$f/busy" ]; then echo "4242 /home/runner/bin/Runner.Worker spawnclient"; fi
+          echo "4241 /bin/bash ./run.sh" ;;
+        logs)
+          if ! grep -qxF "$(cat "$f/image")" "$f/broken" 2>/dev/null; then echo "Listening for Jobs"; fi ;;
+        compose) echo "$GITHUB_ACTIONS_RUNNER_IMAGE" > "$f/image" ;;
+        *) exit 2 ;;
+      esac
+    # One line per case: exit code, the image the container ends on, the last history entry, whether the run counted
+    # as a success, the local name that kept the previous image, the images removed and the rejected digests.
+    # Arguments: <label> <tag> <running> <container image> <tag's digests> <recorded image or ->
+    # <idle|busy|pull-fails|broken=<image that never listens>|rejected=<digest that failed before>>.
+    local_probes_refresh_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      state="$work/state"
+      run() {
+        rm -rf "$LOCAL_PROBES_FAKE" "$state"
+        mkdir -p "$LOCAL_PROBES_FAKE" "$state"
+        echo "$3" > "$LOCAL_PROBES_FAKE/running"
+        echo "$4" > "$LOCAL_PROBES_FAKE/image"
+        echo "$5" > "$LOCAL_PROBES_FAKE/repo-digests"
+        if [ "$6" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $2 $6 first-apply" > "$state/history"; fi
+        case "$7" in
+          busy) touch "$LOCAL_PROBES_FAKE/busy" ;;
+          pull-fails) touch "$LOCAL_PROBES_FAKE/pull-fails" ;;
+          broken=*) echo "${7#broken=}" > "$LOCAL_PROBES_FAKE/broken" ;;
+          rejected=*) echo "${7#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        bash "$script" runner-01 "$work/definition" "$2" "$state" 0 > "$work/out" 2>&1 || rc=$?
+        echo "case $1 rc=$rc image=$(cat "$LOCAL_PROBES_FAKE/image")" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "checked=$(if [ -s "$state/checked" ]; then echo yes; else echo no; fi)" \
+          "kept=$(cat "$LOCAL_PROBES_FAKE/tagged" 2>/dev/null | paste -sd , -)" \
+          "removed=$(cat "$LOCAL_PROBES_FAKE/removed" 2>/dev/null | paste -sd , -)" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=ghcr.io/example-org/runner
+      t=$r:nightly
+      run current "$t" true "$r@sha256:aaa" "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed "$t" true "$r@sha256:aaa" "registry.example/runner@sha256:zzz $r@sha256:bbb" "$r@sha256:aaa" idle
+      run busy "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" busy
+      run rolled-back "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run default-registry docker.io/library/runner:nightly true docker.io/library/runner@sha256:aaa \
+        runner@sha256:ccc docker.io/library/runner@sha256:aaa idle
+      run unrecorded "$t" true "$r@sha256:aaa" "$r@sha256:bbb" - idle
+      run stopped "$t" false "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run pull-fails "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run moved-past-rejected "$t" true "$r@sha256:aaa" "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:ccc"
+    local_probes_refresh_r: ghcr.io/example-org/runner
+    local_probes_refresh_keep: sha256:0123 ghcr.io/example-org/runner:refresh-previous-runner-01
+    local_probes_refresh_expected:
+      - >-
+        case current rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=yes kept= removed= rejected=
+      - >-
+        case refreshed rc=0 image={{ local_probes_refresh_r }}@sha256:bbb last={{ local_probes_refresh_r }}@sha256:bbb,refreshed
+        checked=yes kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:aaa rejected=
+      - >-
+        case busy rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case rolled-back rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,rolled-back
+        checked=no kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01
+        rejected={{ local_probes_refresh_r }}@sha256:bbb
+      - >-
+        case default-registry rc=0 image=docker.io/library/runner@sha256:ccc last=docker.io/library/runner@sha256:ccc,refreshed
+        checked=yes kept=sha256:0123 docker.io/library/runner:refresh-previous-runner-01
+        removed=docker.io/library/runner:refresh-previous-runner-01,docker.io/library/runner@sha256:aaa rejected=
+      - case unrecorded rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last= checked=no kept= removed= rejected=
+      - >-
+        case stopped rc=0 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case pull-fails rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected=
+      - >-
+        case rejected rc=1 image={{ local_probes_refresh_r }}@sha256:aaa last={{ local_probes_refresh_r }}@sha256:aaa,first-apply
+        checked=no kept= removed= rejected={{ local_probes_refresh_r }}@sha256:bbb
+      - >-
+        case moved-past-rejected rc=0 image={{ local_probes_refresh_r }}@sha256:bbb last={{ local_probes_refresh_r }}@sha256:bbb,refreshed
+        checked=yes kept={{ local_probes_refresh_keep }}
+        removed={{ local_probes_refresh_r }}:refresh-previous-runner-01,{{ local_probes_refresh_r }}@sha256:aaa,{{ local_probes_refresh_r }}@sha256:ccc
+        rejected=
   tasks:
     # Role defaults and vars arrive as vars_files, which outrank play vars: fixtures are facts.
     - name: Set the runner fixtures
@@ -149,6 +262,341 @@
             local_probes_full is search('(?m)^      infra.identity: "fixture"$')
           - >-
             local_probes_full is search('(?m)^      - "988"$')
+          - local_probes_full is not search('GITHUB_ACTIONS_RUNNER_IMAGE|infra.image-tag')
+          - >-
+            local_probes_full is search('(?m)^    image: "ghcr.io/example-org/runner:1.0.0@sha256:' ~ 'a' * 64 ~ '"$')
+
+    - name: Assert a following definition reads its image from the environment and keeps its identity
+      vars:
+        github_actions_runner__identity_render: true
+        github_actions_runner__socket_gid: 988
+        github_actions_runner__identity: fixture
+        local_probes_template: "{{ playbook_dir }}/../roles/github_actions_runner/templates/compose.yml.j2"
+        local_probes_base: {name: example-build-01, labels: [build], cpus: 4, memory: 8192}
+        local_probes_following: >-
+          {{ local_probes_base | combine({'image_tag': 'ghcr.io/example-org/runner:nightly',
+                                          'refresh_window': '*-*-* 02..04:00/10:00'}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_following}) }}
+        local_probes_masked_limits: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_following | combine({'cpus': 2})}) }}
+        local_probes_masked_other_tag: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance':
+                      local_probes_following | combine({'image_tag': 'ghcr.io/example-org/runner:stable'})}) }}
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'github_actions_runner_instance': local_probes_base}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_following == local_probes_masked_limits
+          - local_probes_masked_following != local_probes_masked_other_tag
+          - local_probes_masked_following != local_probes_masked_pinned
+          - local_probes_masked_following is not search('sha256')
+          - >-
+            local_probes_masked_following is search('(?m)^    image: "[$][{]GITHUB_ACTIONS_RUNNER_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "ghcr.io/example-org/runner:nightly"$')
+
+    # Fixtures as task variables: no task of this play registers these results, which would outrank them.
+    - name: Assert the recorded digest is the last history line of the followed tag
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history:
+          rc: 0
+          stdout_lines:
+            - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            - "1700086400 2023-11-15T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'b' * 64 }} refreshed"
+            - "1700090000 2023-11-15T23:13:20Z ghcr.io/example-org/runner:stable ghcr.io/example-org/runner@sha256:{{ 'c' * 64 }} first-apply"
+            - "1700090001 2023-11-15T23:13:21Z ghcr.io/example-org/runner:nightly ghcr.io/other-org/runner@sha256:{{ 'd' * 64 }} refreshed"
+            - "not a history line"
+        github_actions_runner__container: {Config: {Image: "ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }}"}}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__refresh | bool
+          - github_actions_runner__history | length == 2
+          - github_actions_runner__history[-1].event == 'refreshed'
+          - github_actions_runner__recorded == 'ghcr.io/example-org/runner@sha256:' ~ 'b' * 64
+          - github_actions_runner__image_ref == github_actions_runner__recorded
+          - not github_actions_runner__image_current
+          - github_actions_runner__compose_env.GITHUB_ACTIONS_RUNNER_IMAGE == github_actions_runner__recorded
+          - >-
+            github_actions_runner__compose_docker
+            == ['env', 'GITHUB_ACTIONS_RUNNER_IMAGE=' ~ github_actions_runner__recorded, 'docker']
+        fail_msg: "history read as {{ github_actions_runner__history }}"
+
+    - name: Assert a runner left down by a failed rollback is reported, and a later refresh clears it
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history:
+          rc: 0
+          stdout_lines: "{{ item.lines }}"
+      ansible.builtin.assert:
+        that:
+          - (github_actions_runner__refresh_down | bool) == item.down
+        fail_msg: "down {{ github_actions_runner__refresh_down }} for {{ item.lines }}"
+      loop:
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"]
+          down: true
+        - lines:
+            - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rollback-not-listening"
+            - "1700086400 2023-11-15T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'b' * 64 }} refreshed"
+          down: false
+        - lines: ["1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} rolled-back"]
+          down: false
+        - lines: []
+          down: false
+      loop_control:
+        label: "{{ item.down }}"
+
+    - name: Assert a first apply takes the pulled digest of the tag's own repository
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'docker.io/library/runner:nightly'}
+        github_actions_runner__refresh_history: {rc: 1, stdout_lines: []}
+        github_actions_runner__refresh_pulled:
+          rc: 0
+          stdout: >-
+            {{ [{'RepoDigests': ['registry.example/runner@sha256:' ~ 'c' * 64, 'runner@sha256:' ~ 'd' * 64]}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__recorded == ''
+          - github_actions_runner__pulled == 'docker.io/library/runner@sha256:' ~ 'd' * 64
+          - github_actions_runner__image_ref == github_actions_runner__pulled
+
+    - name: Assert a dry run of a first apply falls back to the tag, and a pinned instance to its pin
+      vars:
+        github_actions_runner_instance:
+          {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+        github_actions_runner__refresh_history: {skipped: true}
+        github_actions_runner__refresh_pulled: {skipped: true}
+      ansible.builtin.assert:
+        that:
+          - github_actions_runner__image_ref == 'ghcr.io/example-org/runner:nightly'
+          - "'ghcr.io/example-org/runner:nightly' is match(github_actions_runner__tag_pattern)"
+          - "('ghcr.io/example-org/runner:nightly@sha256:' ~ 'a' * 64) is not match(github_actions_runner__tag_pattern)"
+          - "'ghcr.io/example-org/runner' is not match(github_actions_runner__tag_pattern)"
+          - "'*-*-* 02..04:00/10:00' is match(github_actions_runner__window_pattern)"
+          - "'daily\nExecStartPre=/bin/true' is not match(github_actions_runner__window_pattern)"
+
+    - name: Assert a pinned instance keeps its pin and its Docker client
+      vars:
+        github_actions_runner_instance: {name: example-build-01, labels: [build], cpus: 4, memory: 8192}
+        github_actions_runner__container: {Config: {Image: "ghcr.io/example-org/runner@sha256:{{ 'f' * 64 }}"}}
+      ansible.builtin.assert:
+        that:
+          - not (github_actions_runner__refresh | bool)
+          - github_actions_runner__image_ref == github_actions_runner_image
+          - github_actions_runner__image_current
+          - github_actions_runner__compose_docker == ['docker']
+          - not (github_actions_runner__refresh_any | bool)
+
+    - name: Assert CPU limits fit the host's vCPUs, the overcommit factor and one runner's own ceiling
+      vars:
+        github_actions_runner__vcpus: 16
+        github_actions_runner_cpu_overcommit: "{{ item.factor }}"
+        github_actions_runner_instances: "{{ item.instances }}"
+      ansible.builtin.assert:
+        that:
+          - (github_actions_runner__cpus_fit | bool) == item.fits
+        fail_msg: "fits {{ github_actions_runner__cpus_fit }} for {{ item }}"
+        quiet: true
+      loop:
+        - {factor: 1, instances: [{cpus: 8}, {cpus: 8}], fits: true}
+        - {factor: 1, instances: [{cpus: 8}, {cpus: 8}, {cpus: 0.5}], fits: false}
+        - {factor: 1.5, instances: [{cpus: 12}, {cpus: 12}], fits: true}
+        - {factor: 1.5, instances: [{cpus: 12}, {cpus: 12}, {cpus: 0.5}], fits: false}
+        - {factor: 1.5, instances: [{cpus: 17}], fits: false}
+        - {factor: 1, instances: [], fits: true}
+
+    - name: Assert the refresh units of both daemons
+      vars:
+        github_actions_runner_instance:
+          name: example-build-01
+          labels: [build]
+          cpus: 4
+          memory: 8192
+          image_tag: ghcr.io/example-org/runner:nightly
+          refresh_window: "*-*-* 02..04:00/10:00"
+        github_actions_runner__account_entry: {stdout: "runner:x:1001:1001::/home/runner:/bin/sh"}
+        local_probes_units: "{{ playbook_dir }}/../roles/github_actions_runner/templates"
+        local_probes_rootful: "{{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.service.j2') }}"
+        local_probes_rootless: >-
+          {{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.service.j2',
+                    template_vars={'github_actions_runner_daemon': 'rootless', 'github_actions_runner_account': 'runner'}) }}
+        local_probes_timer: "{{ lookup('ansible.builtin.template', local_probes_units ~ '/refresh.timer.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_rootful is not search('(?m)^User=')
+          - local_probes_rootful is search('(?m)^Environment=DOCKER_HOST=unix:///var/run/docker.sock$')
+          - local_probes_rootful is search('(?m)^After=network-online.target docker.service$')
+          - >-
+            local_probes_rootful is search('(?m)^ExecStart=/usr/local/libexec/github-actions-runner-refresh example-build-01
+            /etc/github-actions-runner/example-build-01 ghcr.io/example-org/runner:nightly
+            /var/lib/github-actions-runner/example-build-01 300$')
+          - local_probes_rootless is search('(?m)^User=runner$')
+          - local_probes_rootless is search('(?m)^Environment=XDG_RUNTIME_DIR=/run/user/1001$')
+          - local_probes_rootless is search('(?m)^Environment=DOCKER_HOST=unix:///run/user/1001/docker.sock$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_rootful }}"
+
+    - name: Run the image refresh script against a stand-in Docker client
+      block:
+        - name: Create a scratch directory for the refresh script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .runner-refresh
+          register: local_probes_refresh_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_refresh_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in Docker client
+          ansible.builtin.copy:
+            dest: "{{ local_probes_refresh_dir.path }}/bin/docker"
+            mode: "0755"
+            content: "{{ local_probes_fake_docker }}"
+
+        - name: Run the refresh script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_refresh_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/github_actions_runner/files/github-actions-runner-refresh.sh"
+              - "{{ local_probes_refresh_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_refresh_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_refresh
+          changed_when: false
+
+        - name: Assert each case of the refresh script
+          ansible.builtin.assert:
+            that:
+              - local_probes_refresh.stdout_lines | select('match', '^case ') | list == local_probes_refresh_expected
+            fail_msg: "{{ local_probes_refresh.stdout_lines }}"
+      always:
+        - name: Remove the refresh scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_refresh_dir.path }}"
+            state: absent
+          when: local_probes_refresh_dir.path is defined
+
+    # The stand-in refuses the definition the way Compose does when the image it reads is not set.
+    - name: Deregister a following instance against a stand-in Docker client
+      environment:
+        PATH: "{{ local_probes_deregister_dir.path | default('') }}:/usr/local/bin:/usr/bin:/bin"
+      block:
+        - name: Create a scratch directory for the deregistration
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .runner-deregister
+          register: local_probes_deregister_dir
+
+        - name: Write the stand-in Compose client
+          ansible.builtin.copy:
+            dest: "{{ local_probes_deregister_dir.path }}/docker"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if [ -z "$GITHUB_ACTIONS_RUNNER_IMAGE" ]; then
+                echo 'required variable GITHUB_ACTIONS_RUNNER_IMAGE is missing a value' >&2
+                exit 1
+              fi
+              IFS= read -r token
+              for last; do :; done
+              echo "$1 image=$GITHUB_ACTIONS_RUNNER_IMAGE token=$token last=$last" > "${0%/*}/call"
+
+        - name: Run the deregistration of a following instance
+          ansible.builtin.include_tasks: ../roles/github_actions_runner/tasks/deregister.yml
+          vars:
+            github_actions_runner_instance:
+              {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+            github_actions_runner__refresh_history:
+              rc: 0
+              stdout_lines:
+                - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            github_actions_runner_removal_token_env: LOCAL_PROBES_REMOVAL_TOKEN_UNSET
+            github_actions_runner__prompted_removal_token: fixture
+
+        - name: Read the recorded Compose call
+          ansible.builtin.command:
+            argv: [cat, "{{ local_probes_deregister_dir.path }}/call"]
+          register: local_probes_deregister_call
+          changed_when: false
+
+        - name: Assert the deregistration ran with the recorded digest
+          ansible.builtin.assert:
+            that:
+              - >-
+                local_probes_deregister_call.stdout == 'compose image=ghcr.io/example-org/runner@sha256:' ~ 'a' * 64
+                ~ ' token=fixture last=--unattended'
+            fail_msg: "{{ local_probes_deregister_call.stdout }}"
+
+        # Compose refuses on standard error and config.sh on standard output: a failure report quotes both.
+        - name: Write a stand-in Compose client that refuses
+          ansible.builtin.copy:
+            dest: "{{ local_probes_deregister_dir.path }}/docker"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              echo 'config.sh: the forge refused'
+              echo 'compose: service "runner" refers to undefined volume' >&2
+              exit 1
+
+        - name: Report a refused deregistration and registration
+          vars:
+            github_actions_runner_instance:
+              {name: example-build-01, labels: [build], cpus: 4, memory: 8192, image_tag: 'ghcr.io/example-org/runner:nightly'}
+            github_actions_runner__refresh_history:
+              rc: 0
+              stdout_lines:
+                - "1700000000 2023-11-14T22:13:20Z ghcr.io/example-org/runner:nightly ghcr.io/example-org/runner@sha256:{{ 'a' * 64 }} first-apply"
+            github_actions_runner_removal_token_env: LOCAL_PROBES_REMOVAL_TOKEN_UNSET
+            github_actions_runner__prompted_removal_token: fixture
+            github_actions_runner_registration_token_env: LOCAL_PROBES_REGISTRATION_TOKEN_UNSET
+            github_actions_runner__prompted_registration_token: fixture
+            github_actions_runner_scope_url: https://github.com/example-org
+          ansible.builtin.include_tasks: local-probes-runner-refusal.yml
+          loop: [deregister, register]
+          loop_control:
+            loop_var: local_probes_refused_step
+      always:
+        - name: Remove the deregistration scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_deregister_dir.path }}"
+            state: absent
+          when: local_probes_deregister_dir.path is defined
+
+    - name: Read whether the control node parses calendar expressions
+      ansible.builtin.stat:
+        path: /usr/bin/systemd-analyze
+      register: local_probes_systemd_analyze
+
+    - name: Run the refresh window probe
+      ansible.builtin.command:
+        argv: [systemd-analyze, calendar, --, "{{ item }}"]
+      loop: ["*-*-* 02..04:00/10:00", "every night"]
+      register: local_probes_windows
+      changed_when: false
+      failed_when: false
+      when: local_probes_systemd_analyze.stat.exists
+
+    - name: Assert the window probe accepts a calendar expression and refuses prose
+      ansible.builtin.assert:
+        that:
+          - local_probes_windows.results | map(attribute='rc') | list == [0, 1]
+      when: local_probes_systemd_analyze.stat.exists
 
     - name: Run the socket and volume probes on scratch files
       block:
@@ -270,6 +718,29 @@
           - local_probes_dev_dpkg.stdout_lines | length == 1
           - local_probes_dev_dpkg.stdout_lines[0] is match('^dpkg \S+ ok installed$')
         fail_msg: "got {{ local_probes_host_base_dpkg.stdout_lines }} / {{ local_probes_dev_dpkg.stdout_lines }}"
+
+    # The GitHub CLI version probe of apply and check, pointed at packages the control node has and has not.
+    - name: Run the dev_workstation GitHub CLI version probe
+      ansible.builtin.command:
+        argv: "{{ dev_workstation__gh_status_argv[:-1] + [item] }}"
+        expand_argument_vars: false
+      loop: [dpkg, local-probes-no-such-package]
+      register: local_probes_gh_status
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the GitHub CLI version probe reads an installed version and nothing for an unknown package
+      vars:
+        dev_workstation_gh_status: "{{ item.0 }}"
+      ansible.builtin.assert:
+        that:
+          - (dev_workstation__gh_installed | length > 0) == item.1
+          - dev_workstation__gh_installed == ((item.0.stdout.split(' ') | first) if item.1 else '')
+          - not item.1 or dev_workstation__gh_installed is match('^[0-9]')
+        fail_msg: "'{{ item.0.stdout }}' read as '{{ dev_workstation__gh_installed }}'"
+      loop: "{{ local_probes_gh_status.results | zip([true, false]) | list }}"
+      loop_control:
+        label: "{{ item.0.item }}"
 
     - name: Assert the host_base hosts line and the default forwarding
       vars:
@@ -446,16 +917,82 @@
           - dev_workstation__intelligence_on_calendar == 'weekly'
           - dev_workstation__intelligence_unit_version == dev_workstation_intelligence_version
 
-    - name: Assert the authorized keys content of an account
+    - name: Assert an account's login keys are public keys
       vars:
         dev_workstation_account:
           authorized_keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly, ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note]
       ansible.builtin.assert:
         that:
-          - dev_workstation__authorized_keys_content.splitlines() == dev_workstation_account.authorized_keys
-          - dev_workstation__authorized_keys_content is search('\n$')
           - dev_workstation_account.authorized_keys | reject('match', dev_workstation__public_key_pattern) | list | length == 0
           - "'-----BEGIN OPENSSH PRIVATE KEY-----' is not match(dev_workstation__public_key_pattern)"
+
+    - name: Assert a dry run tells an account sudo does not know from a listing of an existing one
+      vars:
+        dev_workstation_user: "{{ item.listing | combine({'dev_workstation_account': {'name': 'alpha'}}) }}"
+      ansible.builtin.assert:
+        that:
+          - (dev_workstation__sudo_account_missing | bool) == item.missing
+        fail_msg: "{{ item.listing }} read as missing={{ dev_workstation__sudo_account_missing }}"
+      loop:
+        - {missing: true, listing: {stdout: '', stderr: "sudo: user 'alpha' not found"}}
+        - {missing: true, listing: {stdout: '', stderr: "sudo-rs: user 'alpha' not found"}}
+        - {missing: true, listing: {stdout: '', stderr: 'sudo: unknown user alpha'}}
+        - {missing: true, listing: {stdout: '', stderr: 'sudo: unknown user: alpha'}}
+        - {missing: true, listing: {stdout: '', stderr: 'SUDO: UNKNOWN USER ALPHA'}}
+        - {missing: false, listing: {stdout: 'User alpha is not allowed to run sudo on dev-01.', stderr: ''}}
+        - {missing: false, listing: {stdout: "Matching Defaults entries for alpha:\n    env_reset\nUser alpha may run the following commands:", stderr: ''}}
+        - {missing: false, listing: {stdout: '', stderr: "sudo: user 'alphabet' not found"}}
+        - {missing: false, listing: {stdout: '', stderr: 'sudo: unknown user alphabet'}}
+        - {missing: false, listing: {stdout: '', stderr: 'sudo: a password is required'}}
+      loop_control:
+        label: "{{ item.listing.stdout ~ item.listing.stderr }}"
+
+    - name: Assert the GitHub CLI release package and checksums file of the pin
+      vars:
+        dev_workstation_gh_version: 2.90.1
+        local_probes_release: https://github.com/cli/cli/releases/download/v2.90.1
+      ansible.builtin.assert:
+        that:
+          - dev_workstation__gh_deb_url == local_probes_release ~ '/gh_2.90.1_linux_amd64.deb'
+          - dev_workstation__gh_checksums_url == local_probes_release ~ '/gh_2.90.1_checksums.txt'
+          - dev_workstation__gh_deb == dev_workstation_state_dir ~ '/gh_2.90.1_linux_amd64.deb'
+        fail_msg: "got {{ dev_workstation__gh_deb_url }} / {{ dev_workstation__gh_checksums_url }} / {{ dev_workstation__gh_deb }}"
+
+    - name: Assert the installed GitHub CLI version is read from the package probe
+      vars:
+        dev_workstation_gh_status: {stdout: "{{ item.stdout }}"}
+      ansible.builtin.assert:
+        that:
+          - dev_workstation__gh_installed == item.installed
+        fail_msg: "'{{ item.stdout }}' read as '{{ dev_workstation__gh_installed }}'"
+      loop:
+        - {stdout: 2.106.0 hold ok installed, installed: 2.106.0}
+        - {stdout: 2.100.0 install ok installed, installed: 2.100.0}
+        - {stdout: 2.106.0 install ok unpacked, installed: ''}
+        - {stdout: '', installed: ''}
+      loop_control:
+        label: "{{ item.stdout }}"
+
+    - name: Assert only what earlier releases wrote counts as their GitHub CLI source and pin
+      vars:
+        local_probes_source: "{{ dev_workstation__gh_legacy_files | selectattr('path', 'search', 'sources') | first }}"
+        local_probes_pin: "{{ dev_workstation__gh_legacy_files | selectattr('path', 'search', 'preferences') | first }}"
+        # YAML decodes the escape: a real newline, as the pin file holds.
+        local_probes_newline: "\n"
+      ansible.builtin.assert:
+        that:
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main'
+            is match(local_probes_source.pattern)
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/other.gpg] https://cli.github.com/packages stable main'
+            is not match(local_probes_source.pattern)
+          - >-
+            'deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main extra'
+            is not match(local_probes_source.pattern)
+          - "(['Package: gh', 'Pin: version 2.106.0', 'Pin-Priority: 1001'] | join(local_probes_newline)) is match(local_probes_pin.pattern)"
+          - "(['Package: gh', 'Pin: origin cli.github.com', 'Pin-Priority: 1001'] | join(local_probes_newline)) is not match(local_probes_pin.pattern)"
+          - "(['Package: *', 'Pin: version 2.106.0', 'Pin-Priority: 1001'] | join(local_probes_newline)) is not match(local_probes_pin.pattern)"
 
     - name: Check the rendered scripts
       block:
@@ -576,6 +1113,272 @@
             state: absent
           when: local_probes_render.path is defined
 
+- name: Exercise independent Herdr selections and Core adoption
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [workstation_core]
+  vars_files:
+    - ../roles/agent_workstation/defaults/main.yml
+    - ../roles/agent_workstation/vars/main.yml
+  tasks:
+    - name: Keep the original console and integrations by default
+      ansible.builtin.assert:
+        that:
+          - "'herdr_core' not in agent_workstation_enabled_tools"
+          - agent_workstation_herdr_service
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
+
+    - name: Validate the TUI, Core and the transition with both installed
+      ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/validate-tools.yml
+      vars:
+        agent_workstation_enabled_tools: "{{ local_probes_selection }}"
+      loop: [[herdr], [herdr_core], [herdr, herdr_core], [codex, herdr, herdr_core]]
+      loop_control:
+        loop_var: local_probes_selection
+
+    - name: Check both console names and the TUI integration of a pinned CLI
+      vars:
+        agent_workstation_enabled_tools: [codex, herdr, herdr_core]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__commands | map(attribute='command') | list == ['codex', 'herdr', 'herdr-core', 'hc']
+          - agent_workstation_herdr_service and agent_workstation__linger
+          - agent_workstation_herdr_integrations == ['codex']
+
+    - name: Check Core alone in external CLI mode
+      vars:
+        agent_workstation_enabled_tools: [herdr_core]
+        agent_workstation_coding_cli_mode: external
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__commands | map(attribute='command') | list == ['herdr-core', 'hc']
+          - agent_workstation__linger and not agent_workstation_herdr_service
+          - agent_workstation_herdr_integrations == []
+          - agent_workstation__private_dirs | intersect(['.config/herdr', '.config/systemd', '.config/systemd/user']) == []
+          - agent_workstation__tools[0].url == 'https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz'
+          - agent_workstation__tools[0].strip == 0 and agent_workstation__tools[0].format == 'tar.gz'
+
+    - name: Refuse explicit TUI integrations without the TUI
+      vars:
+        agent_workstation_enabled_tools: [herdr_core]
+        agent_workstation_herdr_integrations: [codex]
+      block:
+        - name: Validate conflicting settings
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/validate-tools.yml
+        - name: Fail if Core was accepted as the TUI
+          ansible.builtin.fail:
+            msg: Unexpected success
+      rescue:
+        - name: Require the integration guard to have refused
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert Herdr integrations have their CLIs'
+
+    - name: Create a scratch account home
+      ansible.builtin.tempfile:
+        state: directory
+      register: local_probes_core
+
+    - name: Exercise account links without privileges or a running server
+      vars:
+        ansible_become: false
+        agent_workstation__account: {name: "{{ local_probes_owner.stdout }}"}
+        agent_workstation__home: "{{ local_probes_core.path }}"
+        agent_workstation_root: "{{ local_probes_core.path }}"
+        agent_workstation_enabled_tools: [herdr_core]
+        agent_workstation_tools:
+          herdr_core:
+            version: 1.0.0
+            sha256: "{{ 'a' * 64 }}"
+            executable_sha256: "{{ local_probes_program | hash('sha256') }}"
+        local_probes_program: |
+          #!/bin/sh
+          exit 0
+        local_probes_bin: "{{ local_probes_core.path }}/.local/bin"
+      block:
+        - name: Identify the unprivileged test owner
+          ansible.builtin.command: id -un
+          changed_when: false
+          register: local_probes_owner
+
+        - name: Create the command and install directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0700"
+          loop: ["{{ local_probes_bin }}", "{{ agent_workstation__tools[0].dir }}"]
+
+        - name: Create a foreign executable
+          ansible.builtin.copy:
+            content: "other program"
+            dest: "{{ local_probes_bin }}/herdr-core"
+            mode: "0700"
+
+        - name: Create the upstream alias
+          ansible.builtin.file:
+            src: herdr-core
+            dest: "{{ local_probes_bin }}/hc"
+            state: link
+
+        - name: Exercise the refusal before changing either path
+          block:
+            - name: Try to adopt the wrong executable
+              ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+            - name: Fail if the foreign executable was adopted
+              ansible.builtin.fail:
+                msg: Unexpected success
+          rescue:
+            - name: Require refusal by the file guard
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name is match('^Assert account command paths')
+
+        - name: Record a valid archive marker over an altered executable
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ agent_workstation__tools[0].dir }}/{{ item.name }}"
+            mode: "0700"
+          loop:
+            - {name: .sha256, content: "{{ agent_workstation__tools[0].sha256 }}"}
+            - {name: herdr-core, content: "other program"}
+
+        - name: Require the executable digest even with a matching archive marker
+          vars:
+            agent_workstation__tool: "{{ agent_workstation__tools[0] }}"
+          block:
+            - name: Check the altered executable
+              ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/artifact.yml
+            - name: Fail if the altered executable was accepted
+              ansible.builtin.fail:
+                msg: Unexpected success
+          rescue:
+            - name: Require refusal by the partial install guard
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name is match('^Assert no partial install')
+
+        - name: Put the same executable at the upstream and role paths
+          ansible.builtin.copy:
+            content: "{{ local_probes_program }}"
+            dest: "{{ item }}"
+            mode: "0700"
+          loop: ["{{ local_probes_bin }}/herdr-core", "{{ agent_workstation__tools[0].path }}"]
+
+        - name: Verify the matching executable and marker without reinstalling
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/artifact.yml
+          vars:
+            agent_workstation__tool: "{{ agent_workstation__tools[0] }}"
+
+        - name: Adopt the upstream installation
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+
+        - name: Check that only the binary changed
+          ansible.builtin.assert:
+            that:
+              - agent_workstation__linked_commands.results | map(attribute='changed') | list == [true, false]
+
+        - name: Repeat the account link tasks
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+
+        - name: Require convergence to the pinned binary and relative alias
+          ansible.builtin.assert:
+            that:
+              - agent_workstation__linked_commands is not changed
+              - agent_workstation__account_links.results[0].stat.lnk_target == agent_workstation__tools[0].path
+              - agent_workstation__account_links.results[1].stat.lnk_target == 'herdr-core'
+
+        - name: Exercise the Core environment probe with correct and incorrect paths and Docker sockets
+          ansible.builtin.command:
+            expand_argument_vars: false
+            argv:
+              - /bin/sh
+              - -c
+              - "{{ agent_workstation__core_login_probe }}"
+              - bash
+              - "{{ agent_workstation__home }}"
+              - "{{ local_probes_core_uid }}"
+              - rootless
+          vars:
+            local_probes_core_uid: "{{ agent_workstation__account_links.results[0].stat.uid }}"
+          environment:
+            HOME: "{{ agent_workstation__home }}"
+            PATH: "{{ item.path }}"
+            XDG_RUNTIME_DIR: "/run/user/{{ local_probes_core_uid }}"
+            DOCKER_HOST: "{{ item.socket }}"
+          loop:
+            - {path: "{{ local_probes_bin }}:/usr/bin:/bin", socket: "unix:///run/user/{{ local_probes_core_uid }}/docker.sock", rc: 0}
+            - {path: "/usr/bin:/bin", socket: "unix:///run/user/{{ local_probes_core_uid }}/docker.sock", rc: 1}
+            - {path: "{{ local_probes_bin }}:/usr/bin:/bin", socket: "unix:///var/run/docker.sock", rc: 1}
+          register: local_probes_login
+          changed_when: false
+          failed_when: local_probes_login.rc != item.rc
+
+        - name: Model an archive with a nested Core executable
+          ansible.builtin.set_fact:
+            local_probes_nested_core: "{{ agent_workstation_tool_sources.herdr_core | combine({'executable': 'bin/herdr.core'}) }}"
+
+        - name: Upgrade Core with a custom archive layout
+          vars:
+            agent_workstation_tool_sources:
+              herdr_core: "{{ local_probes_nested_core }}"
+            local_probes_old_core: "{{ agent_workstation_root }}/tools/herdr_core-0.9.0/bin"
+          block:
+            - name: Create the new archive directory
+              ansible.builtin.file:
+                path: "{{ agent_workstation__tools[0].path | dirname }}"
+                state: directory
+                mode: "0700"
+
+            - name: Place the new executable
+              ansible.builtin.copy:
+                content: "{{ local_probes_program }}"
+                dest: "{{ agent_workstation__tools[0].path }}"
+                mode: "0700"
+
+            - name: Point the command at a similar but unrelated executable
+              ansible.builtin.file:
+                src: "{{ local_probes_old_core }}/herdrXcore"
+                dest: "{{ local_probes_bin }}/herdr-core"
+                state: link
+                follow: false
+                force: true
+
+            - name: Require an exact match for the configured path
+              block:
+                - name: Try to replace the unrelated link
+                  ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+                - name: Fail if the unrelated link was replaced
+                  ansible.builtin.fail:
+                    msg: Unexpected success
+              rescue:
+                - name: Require refusal by the link guard
+                  ansible.builtin.assert:
+                    that:
+                      - ansible_failed_task.name is match('^Assert account command paths')
+
+            - name: Point the command at the previous version
+              ansible.builtin.file:
+                src: "{{ local_probes_old_core }}/herdr.core"
+                dest: "{{ local_probes_bin }}/herdr-core"
+                state: link
+                follow: false
+                force: true
+
+            - name: Switch to the new version
+              ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-links.yml
+
+            - name: Require the new target and an unchanged relative alias
+              ansible.builtin.assert:
+                that:
+                  - agent_workstation__linked_commands.results | map(attribute='changed') | list == [true, false]
+                  - agent_workstation__linked_commands.results[0].src == agent_workstation__tools[0].path
+      always:
+        - name: Remove the scratch account home
+          ansible.builtin.file:
+            path: "{{ local_probes_core.path }}"
+            state: absent
+
 - name: Exercise coding_agent_updates, container_engine and agent_workstation templates
   hosts: localhost
   connection: local
@@ -613,7 +1416,7 @@
         that:
           - >-
             coding_agent_updates__commands | map(attribute='command') | sort
-            == ['agent', 'claude', 'codex', 'cursor-agent', 'opencode']
+            == ['agent', 'claude', 'codex', 'cursor-agent']
 
     - name: Assert the Herdr start directory and service tokens per account
       ansible.builtin.assert:
@@ -945,10 +1748,6 @@
           account: compose_host_deploy_user
           size: "compose_host__authorized_keys_stat.stat.size <= "
           read_ok: compose_host__authorized_keys.rc == 0
-        - file: dev_workstation/tasks/check_account.yml
-          account: dev_workstation_account.name
-          size: "dev_workstation_ssh_paths.results[1].stat.size <= "
-          read_ok: dev_workstation_ssh_keys.rc == 0
         - file: host_base/tasks/check.yml
           account: item.item.item.name
           size: "keys_stat.size > "
@@ -966,10 +1765,158 @@
     host_base_extra_admins:
       - {name: beta}
       - {name: gamma, keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo]}
-    host_base_ssh_extra_users: [coder]
+    host_base_ssh_extra_users: [deploy, coder]
+    host_base_coding_accounts:
+      - {name: coder, git_name: Coder, git_email: coder@example.invalid}
+      - {name: helper, authorized_keys: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note]}
+      - {name: idle, authorized_keys: []}
   tasks:
     - name: Load host_base's derived values
       ansible.builtin.include_vars: ../roles/host_base/vars/main.yml
+
+    - name: Assert every coding account logs in as itself with root-owned keys
+      ansible.builtin.assert:
+        that:
+          - host_base__coding_names == ['coder', 'helper', 'idle']
+          - host_base__coding[0]['keys'] == host_base_admin_keys
+          - host_base__coding_files.coder == host_base_admin_keys[0] ~ local_probes_newline
+          - host_base__coding_files.helper == 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo note' ~ local_probes_newline
+          - host_base__coding_files.idle == ''
+          - >-
+            host_base__match_user == [{'user': 'coder,helper,idle',
+                                       'rules': ['AuthorizedKeysFile /etc/ssh/authorized_keys/%u']}]
+        fail_msg: "derived {{ host_base__coding }} / {{ host_base__coding_files }} / {{ host_base__match_user }}"
+      vars:
+        local_probes_newline: "{% set newline = '\n' %}{{ newline }}"
+
+    - name: Assert a host without coding accounts writes no Match block
+      vars:
+        host_base_coding_accounts: []
+      ansible.builtin.assert:
+        that:
+          - host_base__match_user == []
+          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'deploy', 'coder']
+
+    # Fixtures as task variables: nothing in this play registers these probe results.
+    - name: Assert the check controls of a coding account's login
+      vars:
+        host_base_coding_accounts: "{{ item.accounts | default([{'name': 'coder'}]) }}"
+        local_probes_sshd_ok: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha\nallowusers coder"
+        local_probes_file_ok:
+          isreg: true
+          islnk: false
+          pw_name: root
+          gr_name: root
+          mode: '0644'
+          checksum: "{{ host_base__coding_files['coder'] | hash('sha256') }}"
+        host_base__coding_dir_stat: {stat: "{{ item.dir | default({'isdir': true, 'islnk': false, 'pw_name': 'root', 'gr_name': 'root', 'mode': '0755'}) }}"}
+        host_base__coding_sshd:
+          results: [{item: {name: coder}, rc: 0, stdout: "{{ item.sshd | default(local_probes_sshd_ok) }}"}]
+        host_base__coding_file_stat:
+          results: [{item: {name: coder}, stat: "{{ item.file | default(local_probes_file_ok) }}"}]
+        host_base__coding_file:
+          results: [{item: {item: {name: coder}}, rc: 0, stdout_lines: "{{ item.keys_read | default(host_base__coding[0]['keys']) }}"}]
+        host_base__coding_writable:
+          results: [{item: {name: coder}, rc: 0, stdout: "{{ item.writable | default('') }}", stdout_lines: "{{ (item.writable | default('')).split() }}"}]
+      ansible.builtin.assert:
+        that:
+          - host_base__coding_failures == item.failures
+        fail_msg: "{{ item.case }}: {{ host_base__coding_failures }}"
+      loop:
+        - {case: conforming, failures: []}
+        - case: a key comment beyond ASCII
+          accounts: [{name: coder, authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly clé-ключ"]}]
+          failures: []
+        - case: keys from the home
+          sshd: "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nallowusers alpha coder"
+          writable: /home/coder/.ssh
+          failures:
+            - coder authorized keys are not read from /etc/ssh/authorized_keys/coder alone
+            - "coder can write its authorized keys path: /home/coder/.ssh"
+        - case: not in AllowUsers
+          sshd: "authorizedkeysfile /etc/ssh/authorized_keys/%u\nallowusers alpha"
+          failures: [sshd AllowUsers lacks coder]
+        - case: owned by the account
+          file: {isreg: true, islnk: false, pw_name: coder, gr_name: coder, mode: '0644', checksum: "{{ local_probes_file_ok.checksum }}"}
+          failures: [/etc/ssh/authorized_keys/coder is not root:root 0644]
+        - case: an undeclared key added
+          keys_read: [ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly, ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyTwo]
+          failures: [/etc/ssh/authorized_keys/coder differs from the declared keys of coder]
+        - case: a link
+          file: {isreg: false, islnk: true}
+          failures: [/etc/ssh/authorized_keys/coder is not a regular file]
+        - case: a writable directory
+          dir: {isdir: true, islnk: false, pw_name: root, gr_name: root, mode: '0777'}
+          writable: /etc/ssh/authorized_keys
+          failures:
+            - /etc/ssh/authorized_keys is not a root:root 0755 directory
+            - "coder can write its authorized keys path: /etc/ssh/authorized_keys"
+      loop_control:
+        label: "{{ item.case }}"
+
+    # The writable-path probe itself, run here as the control node's account against paths it can and cannot write.
+    - name: Run the check's writable-path probe locally
+      vars:
+        local_probes_dir: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/host-base-probe-{{ 999999 | random(seed=inventory_hostname ~ now()) }}"
+      block:
+        - name: Create a directory the account owns, holding a file
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}/own"
+            state: directory
+            mode: "0700"
+
+        - name: Write a file the account owns
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir }}/own/keys"
+            content: "x\n"
+            mode: "0600"
+
+        - name: Probe a writable file, a missing file under a writable directory and a root-only path
+          ansible.builtin.command:
+            argv: >-
+              {{ ['sh', '-c', host_base__writable_probe, 'probe', local_probes_dir ~ '/own/keys',
+                  local_probes_dir ~ '/own/missing/keys', '/proc/1/root/.ssh/authorized_keys'] }}
+            expand_argument_vars: false
+          register: local_probes_writable
+          changed_when: false
+
+        - name: Read the account's user ID
+          ansible.builtin.command: id -u
+          register: local_probes_uid
+          changed_when: false
+
+        - name: Assert the probe names exactly the paths the account could change
+          ansible.builtin.assert:
+            that:
+              - local_probes_writable.stdout_lines[:2] == [local_probes_dir ~ '/own/keys', local_probes_dir ~ '/own']
+              - local_probes_uid.stdout == '0' or local_probes_writable.stdout_lines | length == 2
+            fail_msg: "probe printed {{ local_probes_writable.stdout_lines }}"
+      always:
+        - name: Remove the probe directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir }}"
+            state: absent
+
+    # host_base reloads sshd itself and passes ssh_server_enabled false to ssh_hardening's later runs, which skips its
+    # restart handler only while that handler is conditioned on the variable: a collection update that drops the
+    # condition would bring the restart back.
+    - name: Read ssh_hardening's handlers
+      ansible.builtin.command:
+        argv: [ansible-galaxy, collection, list, devsec.hardening, --format, json]
+      register: local_probes_devsec
+      changed_when: false
+
+    - name: Assert ssh_hardening restarts sshd only while ssh_server_enabled is true
+      vars:
+        local_probes_devsec_path: >-
+          {{ (local_probes_devsec.stdout | from_json).keys() | first }}/devsec/hardening/roles/ssh_hardening/handlers/main.yml
+        local_probes_handlers: "{{ lookup('ansible.builtin.file', local_probes_devsec_path) | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - local_probes_handlers | length > 0
+          - local_probes_handlers | map(attribute='when', default='') | map('string') | select('search', 'ssh_server_enabled')
+            | list | length == local_probes_handlers | length
+        fail_msg: "ssh_hardening handlers: {{ local_probes_handlers }}"
 
     - name: Assert every admin gets an account, keys, SSH and sudo
       ansible.builtin.assert:
@@ -977,7 +1924,7 @@
           - host_base__admin_names == ['alpha', 'beta', 'gamma']
           - (host_base__admins | selectattr('name', 'equalto', 'beta') | first)['keys'] == host_base_admin_keys
           - (host_base__admins | selectattr('name', 'equalto', 'gamma') | first)['keys'] | first is search('BodyTwo')
-          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'coder']
+          - host_base__ssh_users == ['alpha', 'beta', 'gamma', 'coder', 'helper', 'idle', 'deploy']
           - host_base__sudoers_content == local_probes_sudoers
         fail_msg: "derived {{ host_base__admins }} / {{ host_base__ssh_users }} / {{ host_base__sudoers_content }}"
       vars:
@@ -1410,7 +2357,9 @@
             == ['cpu', 'disk', 'filesystem', 'load', 'memory', 'network', 'paging', 'processes']
           - >-
             local_probes_config.receivers.hostmetrics.scrapers.cpu
-            == {'metrics': {'system.cpu.utilization': {'enabled': true}, 'system.cpu.logical.count': {'enabled': true}}}
+            == {'metrics': {'system.cpu.time': {'enabled': true, 'attributes': ['cpu', 'state']},
+                            'system.cpu.utilization': {'enabled': true, 'attributes': ['cpu', 'state']},
+                            'system.cpu.logical.count': {'enabled': true}}}
           - local_probes_config.receivers.hostmetrics.collection_interval == '30s'
           - local_probes_config.exporters.keys() | list == ['otlphttp/host_collector']
           - >-
@@ -1871,3 +2820,933 @@
             path: "{{ local_probes_token_dir.path }}"
             state: absent
           when: local_probes_token_dir.path is defined
+
+- name: Exercise the portainer derived values, definition and update script
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/portainer/defaults/main.yml
+    - ../roles/portainer/vars/main.yml
+  vars:
+    local_probes_template: "{{ playbook_dir }}/../roles/portainer/templates/compose.yml.j2"
+    # Stand-ins for the Docker client and curl the update script calls: one container, answering from files under
+    # $LOCAL_PROBES_FAKE. An image listed in broken never answers and damages the data on start.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      echo "$*" >> "$f/calls"
+      case "$1 $2" in
+        "container inspect")
+          [ -e "$f/exists" ] || exit 1
+          case "$4" in
+            *Config.Image*) cat "$f/image" ;;
+            *managed-by*) cat "$f/managed" ;;
+            *Running*) cat "$f/running" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        "container stop") echo false > "$f/running" ;;
+        "container start") echo true > "$f/running" ;;
+        "container rm") rm -f "$f/exists"; echo removed > "$f/foreign-removed" ;;
+        "volume inspect") echo "$f/data" ;;
+        "image inspect") cat "$f/repo-digests" ;;
+        "image tag") echo "$3 $4" >> "$f/tagged" ;;
+        "image rm") echo "$3" >> "$f/removed" ;;
+        pull*) [ ! -e "$f/pull-fails" ] ;;
+        compose*)
+          echo "$PORTAINER_IMAGE" > "$f/image"; echo true > "$f/running"; echo portainer > "$f/managed"; touch "$f/exists"
+          if grep -qxF "$PORTAINER_IMAGE" "$f/broken" 2>/dev/null; then echo damaged > "$f/data/db"; fi ;;
+        *) exit 2 ;;
+      esac
+    local_probes_fake_curl: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      if [ "$(cat "$f/running")" = true ] && ! grep -qxF "$(cat "$f/image")" "$f/broken" 2>/dev/null; then
+        echo '{"Version":"2.0.0"}'
+      else
+        exit 7
+      fi
+    # One line per case: exit code, the image the container ends on, the last history entry, whether the run counted
+    # as a success, the rejected digests, the data after the run, the number of copies and whether a foreign container
+    # was removed. Arguments: <label> <mode> <image or tag> <running image> <managed by> <tag's digests>
+    # <recorded image or -> <idle|pull-fails|broken=<image>|rejected=<digest>>.
+    local_probes_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      f="$LOCAL_PROBES_FAKE"
+      state="$work/state"
+      run() {
+        rm -rf "$f" "$state" "$work/backups"
+        mkdir -p "$f/data" "$state"
+        echo v1 > "$f/data/db"
+        touch "$f/exists"
+        echo true > "$f/running"
+        echo "$4" > "$f/image"
+        echo "$5" > "$f/managed"
+        echo "$6" > "$f/repo-digests"
+        if [ "$7" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $3 $7 first-apply" > "$state/history"; fi
+        case "$8" in
+          pull-fails) touch "$f/pull-fails" ;;
+          broken=*) echo "${8#broken=}" > "$f/broken" ;;
+          rejected=*) echo "${8#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        if [ "$2" = refresh ]; then
+          bash "$script" portainer "$work/definition" portainer_data "$work/backups" 3 0 https://127.0.0.1:9443/api/system/status \
+            refresh "$3" "$state" > "$work/out" 2>&1 || rc=$?
+        else
+          bash "$script" portainer "$work/definition" portainer_data "$work/backups" 3 0 https://127.0.0.1:9443/api/system/status \
+            switch "$3" > "$work/out" 2>&1 || rc=$?
+        fi
+        echo "case $1 rc=$rc image=$(cat "$f/image")" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "checked=$(if [ -s "$state/checked" ]; then echo yes; else echo no; fi)" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)" \
+          "data=$(cat "$f/data/db") copies=$(find "$work/backups" -name '*.tar' 2>/dev/null | wc -l)" \
+          "foreign-removed=$(if [ -e "$f/foreign-removed" ]; then echo yes; else echo no; fi)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=registry.example/portainer
+      t=$r:lts
+      run current refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run rolled-back refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run rejected refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run pull-fails refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run unrecorded refresh "$t" "$r@sha256:aaa" portainer "$r@sha256:bbb" - idle
+      run adopted switch "$r@sha256:bbb" "$r:2.0.0" "" - - idle
+      run adopted-broken switch "$r@sha256:bbb" "$r:2.0.0" "" - - "broken=$r@sha256:bbb"
+    local_probes_r: registry.example/portainer
+    local_probes_expected:
+      - >-
+        case current rc=0 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=yes
+        rejected= data=v1 copies=0 foreign-removed=no
+      - >-
+        case refreshed rc=0 image={{ local_probes_r }}@sha256:bbb last={{ local_probes_r }}@sha256:bbb,refreshed checked=yes
+        rejected= data=v1 copies=1 foreign-removed=no
+      - >-
+        case rolled-back rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,rolled-back checked=no
+        rejected={{ local_probes_r }}@sha256:bbb data=v1 copies=1 foreign-removed=no
+      - >-
+        case rejected rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=no
+        rejected={{ local_probes_r }}@sha256:bbb data=v1 copies=0 foreign-removed=no
+      - >-
+        case pull-fails rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply checked=no
+        rejected= data=v1 copies=0 foreign-removed=no
+      - case unrecorded rc=1 image={{ local_probes_r }}@sha256:aaa last= checked=no rejected= data=v1 copies=0 foreign-removed=no
+      - >-
+        case adopted rc=0 image={{ local_probes_r }}@sha256:bbb last= checked=no rejected= data=v1 copies=1
+        foreign-removed=yes
+      - >-
+        case adopted-broken rc=1 image={{ local_probes_r }}:previous-portainer last= checked=no rejected= data=v1 copies=1
+        foreign-removed=yes
+  tasks:
+    - name: Set the portainer fixtures
+      ansible.builtin.set_fact:
+        portainer_image: registry.example/portainer:2.0.0@sha256:{{ 'a' * 64 }}
+
+    - name: Assert the definition reads its image from the environment and keeps its identity across images
+      vars:
+        portainer__identity: fixture
+        local_probes_pinned: "{{ lookup('ansible.builtin.template', local_probes_template) }}"
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template, template_vars={'portainer__identity_render': true}) }}
+        local_probes_masked_other_pin: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer__identity_render': true,
+                                   'portainer_image': 'registry.example/portainer@sha256:' ~ 'b' * 64}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer__identity_render': true, 'portainer_image': '',
+                                   'portainer_image_tag': 'registry.example/portainer:lts'}) }}
+        local_probes_networked: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'portainer_networks': ['apps'], 'portainer_extra_args': ['--http-disabled', '--x=$y'],
+                                   'portainer_publish_address': '0.0.0.0', 'portainer_publish_port': 443}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_pinned == local_probes_masked_other_pin
+          - local_probes_masked_pinned != local_probes_masked_following
+          - local_probes_masked_pinned is not search('sha256|infra.identity')
+          - >-
+            local_probes_pinned is search('(?m)^    image: "[$][{]PORTAINER_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^      infra.identity: "fixture"$')
+          - local_probes_pinned is search('(?m)^      - "127.0.0.1:9443:9443"$')
+          - local_probes_pinned is search('(?m)^      - "portainer-data:/data"$')
+          - >-
+            local_probes_pinned is search('(?m)^    name: portainer_data\n    external: true$')
+          - local_probes_pinned is not search('(?m)^    networks:|command:')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "registry.example/portainer:lts"$')
+          - local_probes_networked is search('(?m)^    networks:\n      - default\n      - apps$')
+          - >-
+            local_probes_networked is search('(?m)^  apps:\n    name: apps\n    external: true$')
+          - >-
+            local_probes_networked is search('(?m)^    command: \["--http-disabled", "--x=[$][$]y"\]$')
+          - local_probes_networked is search('(?m)^      - "0.0.0.0:443:9443"$')
+        fail_msg: "{{ local_probes_networked }}"
+
+    - name: Assert the status API is reached on loopback for a wildcard publish, else on the published address
+      vars:
+        portainer_publish_address: "{{ item.address }}"
+      ansible.builtin.assert:
+        that:
+          - portainer__status_url == item.url
+          - portainer_publish_address is match(portainer__ipv4_pattern)
+      loop:
+        - {address: 0.0.0.0, url: "https://127.0.0.1:9443/api/system/status"}
+        - {address: 10.0.0.5, url: "https://10.0.0.5:9443/api/system/status"}
+
+    - name: Assert addresses, arguments and names the inputs refuse
+      ansible.builtin.assert:
+        that:
+          - "'256.0.0.1' is not match(portainer__ipv4_pattern)"
+          - "'localhost' is not match(portainer__ipv4_pattern)"
+          - "'--admin-password=x' is search(portainer__secret_arg_pattern)"
+          - "'--http-disabled' is not search(portainer__secret_arg_pattern)"
+          - "'Portainer' is not match(portainer__name_pattern)"
+          - "'portainer.1' is not match(portainer__name_pattern)"
+          - "'registry.example/portainer:lts' is match(portainer__tag_pattern)"
+          - "('registry.example/portainer:lts@sha256:' ~ 'a' * 64) is not match(portainer__tag_pattern)"
+
+    - name: Assert the declared networks are read as missing, of another driver, or not attachable
+      vars:
+        portainer__network_info:
+          results:
+            - {item: apps, rc: 0, stdout: '[{"Driver": "bridge"}]'}
+            - {item: gone, rc: 1, stdout: ''}
+            - {item: mesh, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": true}]'}
+            - {item: closed, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": false}]'}
+            - {item: lan, rc: 0, stdout: '[{"Driver": "macvlan"}]'}
+      ansible.builtin.assert:
+        that:
+          - >-
+            portainer__network_problems == ['gone does not exist', 'closed is an overlay network that is not attachable',
+                                            'lan has driver macvlan, not bridge or overlay']
+        fail_msg: "{{ portainer__network_problems }}"
+
+    - name: Assert the recorded digest, a first pull and the container comparison of a following host
+      vars:
+        portainer_image: ""
+        portainer_image_tag: registry.example/portainer:lts
+        portainer__refresh_history:
+          rc: 0
+          stdout_lines:
+            - "1700000000 2023-11-14T22:13:20Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'a' * 64 }} first-apply"
+            - "1700086400 2023-11-15T22:13:20Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'b' * 64 }} rolled-back"
+            - "1700090000 2023-11-15T23:13:20Z registry.example/portainer:sts registry.example/portainer@sha256:{{ 'c' * 64 }} refreshed"
+            - "1700090001 2023-11-15T23:13:21Z registry.example/portainer:lts registry.example/portainer@sha256:{{ 'e' * 64 }} rollback-not-answering"
+        portainer__container_info: {rc: 0, stdout: "{{ [{'Config': {'Image': 'registry.example/portainer@sha256:' ~ 'e' * 64}}] | to_json }}"}
+      ansible.builtin.assert:
+        that:
+          - portainer__history | length == 3
+          - portainer__recorded == 'registry.example/portainer@sha256:' ~ 'e' * 64
+          - portainer__image_ref == portainer__recorded
+          - portainer__image_current | bool
+          - portainer__refresh_down | bool
+        fail_msg: "history read as {{ portainer__history }}"
+
+    - name: Assert a first apply takes the pulled digest of the tag's own repository
+      vars:
+        portainer_image: ""
+        portainer_image_tag: docker.io/portainer/portainer-ce:lts
+        portainer__refresh_history: {rc: 1, stdout_lines: []}
+        portainer__refresh_pulled:
+          rc: 0
+          stdout: >-
+            {{ [{'RepoDigests': ['registry.example/portainer-ce@sha256:' ~ 'c' * 64, 'portainer/portainer-ce@sha256:' ~ 'd' * 64]}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - portainer__recorded == ''
+          - portainer__pulled == 'docker.io/portainer/portainer-ce@sha256:' ~ 'd' * 64
+          - portainer__image_ref == portainer__pulled
+
+    - name: Assert the refresh units
+      vars:
+        portainer_image: ""
+        portainer_image_tag: registry.example/portainer:lts
+        portainer_refresh_window: "*-*-* 02..04:00/10:00"
+        local_probes_service: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/portainer/templates/refresh.service.j2') }}"
+        local_probes_timer: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/portainer/templates/refresh.timer.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_service is search('(?m)^ExecStart=/usr/local/libexec/portainer-update portainer /etc/portainer
+            portainer_data /var/lib/portainer-backup 3 180 https://127.0.0.1:9443/api/system/status refresh
+            registry.example/portainer:lts /var/lib/portainer-refresh$')
+          - local_probes_service is search('(?m)^After=network-online.target docker.service$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_service }}"
+
+    - name: Run the update script against stand-in Docker and curl clients
+      block:
+        - name: Create a scratch directory for the update script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .portainer-update
+          register: local_probes_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in clients
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir.path }}/bin/{{ item.name }}"
+            mode: "0755"
+            content: "{{ item.content }}"
+          loop:
+            - {name: docker, content: "{{ local_probes_fake_docker }}"}
+            - {name: curl, content: "{{ local_probes_fake_curl }}"}
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Run the update script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/portainer/files/portainer-update.sh"
+              - "{{ local_probes_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_update
+          changed_when: false
+
+        - name: Assert each case of the update script
+          ansible.builtin.assert:
+            that:
+              - local_probes_update.stdout_lines | select('match', '^case ') | list == local_probes_expected
+            fail_msg: "{{ local_probes_update.stdout_lines }}"
+      always:
+        - name: Remove the update script scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}"
+            state: absent
+          when: local_probes_dir.path is defined
+
+- name: Exercise the cloudflare_tunnel derived values, definition and update script
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/cloudflare_tunnel/defaults/main.yml
+    - ../roles/cloudflare_tunnel/vars/main.yml
+  vars:
+    local_probes_template: "{{ playbook_dir }}/../roles/cloudflare_tunnel/templates/compose.yml.j2"
+    # Stand-ins for the Docker client and curl the update script calls: containers under $LOCAL_PROBES_FAKE/c/<name>,
+    # every start, stop and removal logged in order to $LOCAL_PROBES_FAKE/events. A container's address is its name, so
+    # curl knows whose /ready it reads; an image listed in broken never answers 200.
+    local_probes_fake_docker: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      case "$1 $2" in
+        "container inspect")
+          c="$f/c/${*: -1}"
+          [ -d "$c" ] || exit 1
+          case "$4" in
+            *Config.Image*) cat "$c/image" ;;
+            *managed-by*) cat "$c/managed" ;;
+            *Running*) echo true ;;
+            *Networks*) echo "${*: -1}" ;;
+            *.Id*) cat "$c/id" ;;
+            *Image*) echo "sha256:0123" ;;
+          esac ;;
+        "container rm") echo "remove ${*: -1}" >> "$f/events"; rm -rf "$f/c/${*: -1}" ;;
+        "image inspect") cat "$f/repo-digests" ;;
+        "image tag" | "image rm") ;;
+        pull*) [ ! -e "$f/pull-fails" ] ;;
+        compose*)
+          project="$CLOUDFLARE_TUNNEL_CONTAINER"
+          case " $* " in
+            *" down "*)
+              if [ -d "$f/c/$project" ]; then echo "remove $project" >> "$f/events"; rm -rf "$f/c/$project"; fi ;;
+            *)
+              if [ -d "$f/c/$project" ]; then echo "stop $project" >> "$f/events"; fi
+              mkdir -p "$f/c/$project"
+              echo "$CLOUDFLARE_TUNNEL_IMAGE" > "$f/c/$project/image"
+              echo cloudflare_tunnel > "$f/c/$project/managed"
+              date +%s%N > "$f/c/$project/id"
+              echo "start $project $CLOUDFLARE_TUNNEL_IMAGE" >> "$f/events" ;;
+          esac ;;
+        *) exit 2 ;;
+      esac
+    local_probes_fake_curl: |
+      #!/bin/bash
+      f="$LOCAL_PROBES_FAKE"
+      url="${*: -1}"
+      host="${url#http://}"
+      host="${host%%:*}"
+      if [ -d "$f/c/$host" ] && ! grep -qxF "$(cat "$f/c/$host/image")" "$f/broken" 2>/dev/null; then echo 200; else echo 503; fi
+    # One line per case: exit code, the image the connector ends on, the last history entry, the rejected digests and
+    # the containers' starts, stops and removals in order. Arguments: <label> <mode> <image or tag> <running image or ->
+    # <managed by> <tag's digests> <recorded image or -> <idle|pull-fails|broken=<image>|rejected=<digest>>.
+    local_probes_cases: |
+      set -u
+      script="$1"
+      work="$2"
+      export LOCAL_PROBES_FAKE="$work/fake"
+      f="$LOCAL_PROBES_FAKE"
+      state="$work/state"
+      run() {
+        rm -rf "$f" "$state"
+        mkdir -p "$f/c" "$state"
+        if [ "$4" != - ]; then
+          mkdir -p "$f/c/cloudflared"
+          echo "$4" > "$f/c/cloudflared/image"
+          echo "$5" > "$f/c/cloudflared/managed"
+          echo 1 > "$f/c/cloudflared/id"
+        fi
+        echo "$6" > "$f/repo-digests"
+        if [ "$7" != - ]; then echo "1700000000 2023-11-14T22:13:20Z $3 $7 first-apply" > "$state/history"; fi
+        case "$8" in
+          pull-fails) touch "$f/pull-fails" ;;
+          broken=*) echo "${8#broken=}" > "$f/broken" ;;
+          rejected=*) echo "${8#rejected=}" > "$state/rejected" ;;
+        esac
+        rc=0
+        if [ "$2" = refresh ]; then
+          bash "$script" cloudflared "$work/definition" 2000 0 refresh "$3" "$state" > "$work/out" 2>&1 || rc=$?
+        else
+          bash "$script" cloudflared "$work/definition" 2000 0 switch "$3" > "$work/out" 2>&1 || rc=$?
+        fi
+        echo "case $1 rc=$rc image=$(cat "$f/c/cloudflared/image" 2>/dev/null)" \
+          "last=$(tail -n 1 "$state/history" 2>/dev/null | awk '{print $4 "," $5}')" \
+          "rejected=$(cat "$state/rejected" 2>/dev/null | paste -sd , -)" \
+          "events=$(sed 's/ registry.example.connector@sha256:/@/' "$f/events" 2>/dev/null | paste -sd , -)"
+        sed 's/^/  /' "$work/out"
+      }
+      r=registry.example/connector
+      t=$r:stable
+      run current refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:aaa" "$r@sha256:aaa" idle
+      run refreshed refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" idle
+      run not-ready refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" "broken=$r@sha256:bbb"
+      run rejected refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" "rejected=$r@sha256:bbb"
+      run pull-fails refresh "$t" "$r@sha256:aaa" cloudflare_tunnel "$r@sha256:bbb" "$r@sha256:aaa" pull-fails
+      run adopted switch "$r@sha256:bbb" "$r:2026.1.0" "" - - idle
+      run fresh switch "$r@sha256:bbb" - - - - idle
+    local_probes_r: registry.example/connector
+    local_probes_expected:
+      - >-
+        case current rc=0 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply rejected=
+        events=
+      - >-
+        case refreshed rc=0 image={{ local_probes_r }}@sha256:bbb last={{ local_probes_r }}@sha256:bbb,refreshed rejected=
+        events=start cloudflared-handover@bbb,stop cloudflared,start cloudflared@bbb,remove cloudflared-handover
+      - >-
+        case not-ready rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply
+        rejected={{ local_probes_r }}@sha256:bbb events=start cloudflared-handover@bbb,remove cloudflared-handover
+      - >-
+        case rejected rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply
+        rejected={{ local_probes_r }}@sha256:bbb events=
+      - >-
+        case pull-fails rc=1 image={{ local_probes_r }}@sha256:aaa last={{ local_probes_r }}@sha256:aaa,first-apply rejected=
+        events=
+      - >-
+        case adopted rc=0 image={{ local_probes_r }}@sha256:bbb last= rejected=
+        events=start cloudflared-handover@bbb,remove cloudflared,start cloudflared@bbb,remove cloudflared-handover
+      - case fresh rc=0 image={{ local_probes_r }}@sha256:bbb last= rejected= events=start cloudflared@bbb
+  tasks:
+    - name: Set the cloudflare_tunnel fixtures
+      ansible.builtin.set_fact:
+        cloudflare_tunnel_image: registry.example/connector:2026.1.0@sha256:{{ 'a' * 64 }}
+
+    - name: Assert the definition passes the token as a mounted file only and keeps its identity across images
+      vars:
+        cloudflare_tunnel__identity: fixture
+        local_probes_pinned: "{{ lookup('ansible.builtin.template', local_probes_template) }}"
+        local_probes_masked_pinned: >-
+          {{ lookup('ansible.builtin.template', local_probes_template, template_vars={'cloudflare_tunnel__identity_render': true}) }}
+        local_probes_masked_other_pin: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel__identity_render': true,
+                                   'cloudflare_tunnel_image': 'registry.example/connector@sha256:' ~ 'b' * 64}) }}
+        local_probes_masked_following: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel__identity_render': true, 'cloudflare_tunnel_image': '',
+                                   'cloudflare_tunnel_image_tag': 'registry.example/connector:stable'}) }}
+        local_probes_networked: >-
+          {{ lookup('ansible.builtin.template', local_probes_template,
+                    template_vars={'cloudflare_tunnel_networks': ['apps', 'mesh'],
+                                   'cloudflare_tunnel_extra_args': ['--protocol', 'http2']}) }}
+      ansible.builtin.assert:
+        that:
+          - local_probes_masked_pinned == local_probes_masked_other_pin
+          - local_probes_masked_pinned != local_probes_masked_following
+          - local_probes_masked_pinned is not search('sha256|infra.identity')
+          - >-
+            local_probes_pinned is search('(?m)^    image: "[$][{]CLOUDFLARE_TUNNEL_IMAGE:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^    container_name: "[$][{]CLOUDFLARE_TUNNEL_CONTAINER:[?][^}]+[}]"$')
+          - >-
+            local_probes_pinned is search('(?m)^    command: \["tunnel", "--metrics", "0.0.0.0:2000", "run", "--token-file",
+            "/etc/cloudflared/token"\]$')
+          - local_probes_pinned is search('(?m)^      - "/etc/cloudflare-tunnel/token:/etc/cloudflared/token:ro"$')
+          - >-
+            local_probes_pinned is search('(?m)^    user: "0:0"\n    read_only: true\n    cap_drop: \[ALL\]$')
+          - local_probes_pinned is search('(?m)^    networks:\n      - default\n    labels:$')
+          - local_probes_pinned is not search('(?im)environment|TUNNEL_TOKEN|ports:')
+          - >-
+            local_probes_masked_following is search('(?m)^      infra.image-tag: "registry.example/connector:stable"$')
+          - >-
+            local_probes_networked is search('(?m)^    command: \["tunnel", "--metrics", "0.0.0.0:2000", "--protocol", "http2",
+            "run", "--token-file", "/etc/cloudflared/token"\]$')
+          - local_probes_networked is search('(?m)^      - default\n      - apps\n      - mesh$')
+          - >-
+            local_probes_networked is search('(?m)^  mesh:\n    name: mesh\n    external: true$')
+        fail_msg: "{{ local_probes_networked }}"
+
+    - name: Assert the arguments, names and token variables the inputs refuse
+      ansible.builtin.assert:
+        that:
+          - "'--token' is search(cloudflare_tunnel__secret_arg_pattern)"
+          - "'--credentials-file' is search(cloudflare_tunnel__secret_arg_pattern)"
+          - "'--protocol' is not search(cloudflare_tunnel__secret_arg_pattern)"
+          - "('a' * 54) is not match(cloudflare_tunnel__name_pattern)"
+          - "'cloudflared' is match(cloudflare_tunnel__name_pattern)"
+          - cloudflare_tunnel__handover == 'cloudflared-handover'
+
+    - name: Assert the declared networks are read as missing, of another driver, or not attachable
+      vars:
+        cloudflare_tunnel__network_info:
+          results:
+            - {item: apps, rc: 0, stdout: '[{"Driver": "bridge"}]'}
+            - {item: mesh, rc: 0, stdout: '[{"Driver": "overlay", "Attachable": true}]'}
+            - {item: closed, rc: 0, stdout: '[{"Driver": "overlay"}]'}
+            - {item: gone, rc: 1, stdout: ''}
+      ansible.builtin.assert:
+        that:
+          - cloudflare_tunnel__network_problems == ['closed is an overlay network that is not attachable', 'gone does not exist']
+        fail_msg: "{{ cloudflare_tunnel__network_problems }}"
+
+    - name: Assert the connector is reached on its own network, and a running current connector needs no change
+      vars:
+        cloudflare_tunnel__identity: fixture
+        cloudflare_tunnel__container_info:
+          rc: 0
+          stdout: >-
+            {{ [{'Config': {'Image': cloudflare_tunnel_image, 'Labels': {'infra.managed-by': 'cloudflare_tunnel',
+                 'infra.identity': cloudflare_tunnel__identity}},
+                 'State': {'Running': true},
+                 'NetworkSettings': {'Networks': {'apps': {'IPAddress': '172.18.0.3'},
+                                                  'cloudflared_default': {'IPAddress': '172.20.0.2'}}}}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - cloudflare_tunnel__ready_url == 'http://172.20.0.2:2000/ready'
+          - cloudflare_tunnel__current | bool
+
+    - name: Assert a written token makes the connector restart
+      vars:
+        cloudflare_tunnel__identity: fixture
+        cloudflare_tunnel__token_written: {changed: true}
+        cloudflare_tunnel__container_info:
+          rc: 0
+          stdout: >-
+            {{ [{'Config': {'Image': cloudflare_tunnel_image, 'Labels': {'infra.managed-by': 'cloudflare_tunnel',
+                 'infra.identity': cloudflare_tunnel__identity}}, 'State': {'Running': true}}] | to_json }}
+      ansible.builtin.assert:
+        that:
+          - not (cloudflare_tunnel__current | bool)
+
+    - name: Assert the refresh units
+      vars:
+        cloudflare_tunnel_image: ""
+        cloudflare_tunnel_image_tag: registry.example/connector:stable
+        cloudflare_tunnel_refresh_window: "*-*-* 02..04:00/10:00"
+        local_probes_service: >-
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/cloudflare_tunnel/templates/refresh.service.j2') }}
+        local_probes_timer: >-
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/cloudflare_tunnel/templates/refresh.timer.j2') }}
+      ansible.builtin.assert:
+        that:
+          - >-
+            local_probes_service is search('(?m)^ExecStart=/usr/local/libexec/cloudflare-tunnel-update cloudflared
+            /etc/cloudflare-tunnel 2000 120 refresh registry.example/connector:stable /var/lib/cloudflare-tunnel$')
+          - local_probes_timer is search('(?m)^OnCalendar=[*]-[*]-[*] 02[.][.]04:00/10:00$')
+          - local_probes_timer is not search('(?m)^Persistent=')
+        fail_msg: "{{ local_probes_service }}"
+
+    - name: Run the update script against stand-in Docker and curl clients
+      block:
+        - name: Create a scratch directory for the update script
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .cloudflare-tunnel-update
+          register: local_probes_dir
+
+        - name: Create the stand-in directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Write the stand-in clients
+          ansible.builtin.copy:
+            dest: "{{ local_probes_dir.path }}/bin/{{ item.name }}"
+            mode: "0755"
+            content: "{{ item.content }}"
+          loop:
+            - {name: docker, content: "{{ local_probes_fake_docker }}"}
+            - {name: curl, content: "{{ local_probes_fake_curl }}"}
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Create the definition directory, where the script keeps its lock
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}/definition"
+            state: directory
+            mode: "0700"
+
+        - name: Run the update script through each case
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - "{{ local_probes_cases }}"
+              - cases
+              - "{{ playbook_dir }}/../roles/cloudflare_tunnel/files/cloudflare-tunnel-update.sh"
+              - "{{ local_probes_dir.path }}"
+            expand_argument_vars: false
+          environment:
+            PATH: "{{ local_probes_dir.path }}/bin:/usr/local/bin:/usr/bin:/bin"
+          register: local_probes_update
+          changed_when: false
+
+        - name: Assert each case of the update script
+          ansible.builtin.assert:
+            that:
+              - local_probes_update.stdout_lines | select('match', '^case ') | list == local_probes_expected
+            fail_msg: "{{ local_probes_update.stdout_lines }}"
+      always:
+        - name: Remove the update script scratch directory
+          ansible.builtin.file:
+            path: "{{ local_probes_dir.path }}"
+            state: absent
+          when: local_probes_dir.path is defined
+
+- name: Probe Codex preferences in disposable homes
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Leave preferences disabled by default even for external CLIs
+      ansible.builtin.include_role:
+        name: ainova.infra.agent_workstation
+        tasks_from: codex-preferences
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_accounts: [{name: nonexistent}]
+
+    - name: Exercise the Codex preference probe and writer
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/codex_preferences_test.py"]
+      changed_when: false
+      check_mode: false
+
+- name: Remove CLIs and Herdr integrations taken off their lists
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [tool_removal]
+  vars_files:
+    - ../roles/coding_agent_updates/defaults/main.yml
+    - ../roles/coding_agent_updates/vars/main.yml
+    - ../roles/agent_workstation/defaults/main.yml
+    - ../roles/agent_workstation/vars/main.yml
+  tasks:
+    - name: Assert the default lists leave OpenCode out and remove what it left
+      ansible.builtin.assert:
+        that:
+          - "'opencode' not in coding_agent_updates_tools"
+          - >-
+            coding_agent_updates__removed == [{'name': 'opencode', 'commands': ['opencode']}]
+          - "'opencode' not in agent_workstation_enabled_tools"
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
+          - agent_workstation__removed_integrations == ['opencode']
+          - agent_workstation__removed_tools | sort == ['herdr_core', 'opencode']
+          - agent_workstation__removed_commands | map(attribute='command') | sort == ['hc', 'herdr-core', 'opencode']
+          - agent_workstation__external_default_tools == coding_agent_updates_tools
+        fail_msg: >-
+          derived {{ coding_agent_updates__removed }} / {{ agent_workstation_herdr_integrations }} /
+          {{ agent_workstation__removed_tools }} / {{ agent_workstation__removed_commands }}
+
+    - name: Assert a CLI is removed even when its source is no longer declared, and a shared command stays
+      vars:
+        coding_agent_updates_tools: [codex]
+        coding_agent_updates_sources:
+          codex: {kind: github, repository: openai/codex, asset: a.tar.gz, tag_prefix: v, strip: 0, executable: codex,
+                  commands: [codex, agent]}
+      ansible.builtin.assert:
+        that:
+          - >-
+            coding_agent_updates__removed == [{'name': 'claude_code', 'commands': ['claude']},
+            {'name': 'cursor_agent', 'commands': ['cursor-agent']}, {'name': 'opencode', 'commands': ['opencode']}]
+        fail_msg: "derived {{ coding_agent_updates__removed }}"
+
+    - name: Assert the external integrations follow the CLIs coding_agent_updates keeps
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_enabled_tools: [herdr]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation_herdr_integrations == ['claude', 'codex', 'cursor']
+
+    - name: Assert the external integrations include OpenCode when coding_agent_updates keeps it
+      vars:
+        agent_workstation_coding_cli_mode: external
+        agent_workstation_enabled_tools: [herdr]
+        coding_agent_updates_tools: [codex, opencode]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation_herdr_integrations == ['codex', 'opencode']
+          - agent_workstation__removed_integrations == ['claude', 'cursor']
+
+    - name: Assert only installed integrations taken off the list are uninstalled
+      vars:
+        agent_workstation__integration_status:
+          stdout_lines:
+            - 'claude: current (v13) (h)'
+            - 'opencode: outdated (v12) (h)'
+            - 'cursor: not installed (h)'
+            - 'kilo: current (v2) (h)'
+        agent_workstation_herdr_integrations: [claude]
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__installed_removed_integrations == ['opencode']
+
+    - name: Assert only command links into this role are removed, and hc only beside its own Core
+      vars:
+        agent_workstation_root: /opt/agent-workstation
+        agent_workstation_wrapper_dir: /usr/local/lib/agent-workstation/bin
+        local_probes_own_core: /opt/agent-workstation/tools/herdr_core-0.1.23/herdr-core
+        agent_workstation__removed_link_stats:
+          results:
+            - {item: {command: opencode}, stat: {path: /h/opencode, islnk: true, lnk_target: /usr/local/lib/agent-workstation/bin/opencode}}
+            - {item: {command: herdr-core}, stat: {path: /h/herdr-core, islnk: true, lnk_target: "{{ local_probes_own_core }}"}}
+            - {item: {command: hc}, stat: {path: /h/hc, islnk: true, lnk_target: herdr-core}}
+            - {item: {command: agent}, stat: {path: /h/agent, islnk: true, lnk_target: /usr/local/lib/coding-agent-updates/bin/agent}}
+            - {item: {command: fresh}, stat: {path: /h/fresh, exists: true, islnk: false}}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__removed_account_links == ['/h/opencode', '/h/herdr-core', '/h/hc']
+
+    - name: Assert an upstream Core install keeps both of its commands
+      vars:
+        agent_workstation__removed_link_stats:
+          results:
+            - {item: {command: herdr-core}, stat: {path: /h/herdr-core, exists: true, islnk: false}}
+            - {item: {command: hc}, stat: {path: /h/hc, islnk: true, lnk_target: herdr-core}}
+      ansible.builtin.assert:
+        that:
+          - agent_workstation__removed_account_links == []
+
+    - name: Create a scratch host for the removals
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .tool-removal
+      register: local_probes_removal
+
+    - name: Remove what the roles installed for CLIs and integrations taken off their lists
+      vars:
+        ansible_become: false
+        local_probes_scratch: "{{ local_probes_removal.path }}"
+        local_probes_home: "{{ local_probes_scratch }}/home"
+        coding_agent_updates_root: "{{ local_probes_scratch }}/updates"
+        coding_agent_updates_state_dir: "{{ local_probes_scratch }}/updates-state"
+        coding_agent_updates_wrapper_dir: "{{ local_probes_scratch }}/updates-bin"
+        agent_workstation_root: "{{ local_probes_scratch }}/pinned"
+        agent_workstation_wrapper_dir: "{{ local_probes_scratch }}/pinned-bin"
+        agent_workstation__home: "{{ local_probes_home }}"
+      block:
+        - name: Identify the unprivileged test owner
+          ansible.builtin.command: id -un
+          changed_when: false
+          register: local_probes_removal_owner
+
+        - name: Create the scratch directories
+          ansible.builtin.file:
+            path: "{{ local_probes_scratch }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - home/.local/bin
+            - updates/current
+            - updates/opencode-2.6.4
+            - updates/opencode-2.5.0
+            - updates/codex-0.164.0
+            - updates-state
+            - updates-bin
+            - pinned/tools/opencode-1.19.4
+            - pinned/tools/codex-0.164.0
+            - pinned-bin
+
+        - name: Create the installed files
+          ansible.builtin.copy:
+            dest: "{{ local_probes_scratch }}/{{ item }}"
+            content: "x\n"
+            mode: "0755"
+          loop:
+            - updates/opencode-2.6.4/opencode
+            - updates-state/opencode.tsv
+            - updates-state/codex.tsv
+            - updates-bin/opencode
+            - updates-bin/codex
+            - pinned-bin/opencode
+            - pinned-bin/codex
+
+        - name: Write a stand-in Herdr that records uninstalls
+          ansible.builtin.copy:
+            dest: "{{ local_probes_home }}/.local/bin/herdr"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if [ "$1 $2" = "integration status" ]; then
+                if grep -qx opencode "${0%/*}/uninstalled" 2>/dev/null; then state='not installed'; else state='current (v13)'; fi
+                printf '%s\n' 'claude: current (v13) (h)' "opencode: $state (h)" 'cursor: not installed (h)' 'kilo: current (v2) (h)'
+              elif [ "$1 $2" = "integration uninstall" ]; then
+                echo "$3" >> "${0%/*}/uninstalled"
+              fi
+
+        - name: Create the selections and account links
+          ansible.builtin.file:
+            src: "{{ item.src }}"
+            dest: "{{ local_probes_scratch }}/{{ item.dest }}"
+            state: link
+            force: true
+          loop:
+            - {src: "{{ coding_agent_updates_root }}/opencode-2.6.4/opencode", dest: updates/current/opencode}
+            - {src: "{{ coding_agent_updates_root }}/codex-0.164.0/codex", dest: updates/current/codex}
+            - {src: "{{ coding_agent_updates_wrapper_dir }}/opencode", dest: home/.local/bin/opencode}
+            - {src: "{{ coding_agent_updates_wrapper_dir }}/codex", dest: home/.local/bin/codex}
+            - {src: /usr/bin/true, dest: home/.local/bin/opencode-own}
+
+        - name: Run the coding_agent_updates removal twice
+          ansible.builtin.include_tasks: ../roles/coding_agent_updates/tasks/remove.yml
+          vars:
+            coding_agent_updates__passwd:
+              results:
+                - item: "{{ local_probes_removal_owner.stdout }}"
+                  stdout: "{{ local_probes_removal_owner.stdout }}:x:1000:1000::{{ local_probes_home }}:/bin/sh"
+          loop: [first, second]
+          loop_control:
+            loop_var: local_probes_removal_round
+
+        - name: Point the account's OpenCode at the pinned wrapper
+          ansible.builtin.file:
+            src: "{{ agent_workstation_wrapper_dir }}/opencode"
+            dest: "{{ local_probes_home }}/.local/bin/opencode"
+            state: link
+
+        - name: Run the agent_workstation account and root removals twice
+          ansible.builtin.include_tasks: "../roles/agent_workstation/tasks/{{ local_probes_removal_round }}.yml"
+          vars:
+            agent_workstation__account: {name: "{{ local_probes_removal_owner.stdout }}"}
+          loop: [account-remove, remove, account-remove, remove]
+          loop_control:
+            loop_var: local_probes_removal_round
+
+        - name: Read what remains
+          ansible.builtin.command:
+            argv: [find, "{{ local_probes_scratch }}", -mindepth, "1", -printf, '%P\n']
+          register: local_probes_removal_left
+          changed_when: false
+
+        - name: Read the recorded uninstalls
+          ansible.builtin.command:
+            argv: [cat, "{{ local_probes_home }}/.local/bin/uninstalled"]
+          register: local_probes_uninstalled
+          changed_when: false
+
+        - name: Assert only the removed CLIs and their integration are gone
+          ansible.builtin.assert:
+            that:
+              - local_probes_removal_left.stdout_lines | sort == local_probes_expected | sort
+              - local_probes_uninstalled.stdout_lines == ['opencode']
+            fail_msg: "left {{ local_probes_removal_left.stdout_lines | sort }}, uninstalled {{ local_probes_uninstalled.stdout_lines }}"
+          vars:
+            local_probes_expected:
+              - home
+              - home/.local
+              - home/.local/bin
+              - home/.local/bin/herdr
+              - home/.local/bin/uninstalled
+              - home/.local/bin/codex
+              - home/.local/bin/opencode-own
+              - updates
+              - updates/current
+              - updates/current/codex
+              - updates/codex-0.164.0
+              - updates-state
+              - updates-state/codex.tsv
+              - updates-bin
+              - updates-bin/codex
+              - pinned
+              - pinned/tools
+              - pinned/tools/codex-0.164.0
+              - pinned-bin
+              - pinned-bin/codex
+
+        - name: Create the user unit directories of two homes
+          ansible.builtin.file:
+            path: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/default.target.wants"
+            state: directory
+            mode: "0700"
+          loop: [home, own]
+
+        - name: Write the role's Herdr unit in one home and an account's own unit in the other
+          ansible.builtin.copy:
+            dest: "{{ local_probes_scratch }}/{{ item.path }}"
+            content: "{{ item.content }}\n[Unit]\n"
+            mode: "0600"
+          loop:
+            - {path: home/.config/systemd/user/herdr.service, content: "{{ agent_workstation__herdr_unit_marker }}"}
+            - {path: own/.config/systemd/user/herdr.service, content: "# my own Herdr"}
+
+        - name: Link both units at boot
+          ansible.builtin.file:
+            src: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/herdr.service"
+            dest: "{{ local_probes_scratch }}/{{ item }}/.config/systemd/user/default.target.wants/herdr.service"
+            state: link
+          loop: [home, own]
+
+        - name: Remove Herdr from both accounts
+          ansible.builtin.include_tasks: ../roles/agent_workstation/tasks/account-remove.yml
+          vars:
+            agent_workstation_enabled_tools: [codex]
+            agent_workstation__account: {name: "{{ local_probes_removal_owner.stdout }}"}
+            agent_workstation__home: "{{ local_probes_scratch }}/{{ local_probes_unit_home }}"
+          loop: [home, own]
+          loop_control:
+            loop_var: local_probes_unit_home
+
+        - name: Read the remaining units
+          ansible.builtin.command:
+            argv: [find, "{{ local_probes_scratch }}", -path, "*/systemd/user/*", -printf, '%P\n']
+          register: local_probes_units_left
+          changed_when: false
+
+        - name: Assert only the role's unit and its boot link went
+          ansible.builtin.assert:
+            that:
+              - local_probes_units_left.stdout_lines | sort == local_probes_units_expected
+            fail_msg: "left {{ local_probes_units_left.stdout_lines | sort }}"
+          vars:
+            local_probes_units_expected:
+              - home/.config/systemd/user/default.target.wants
+              - own/.config/systemd/user/default.target.wants
+              - own/.config/systemd/user/default.target.wants/herdr.service
+              - own/.config/systemd/user/herdr.service
+      always:
+        - name: Remove the scratch host
+          ansible.builtin.file:
+            path: "{{ local_probes_removal.path }}"
+            state: absent

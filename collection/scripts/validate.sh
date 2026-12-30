@@ -4,7 +4,7 @@
 # - tests/all-roles.yml imports every role twice (apply and check) and names no role that is absent.
 # - every conditional (that, when, failed_when, changed_when, until) is a string.
 # - no `latest` versions or image tags and no Ansible Vault payloads in tracked content.
-# - requirements.yml installs, tests/all-roles.yml passes `ansible-playbook --syntax-check`,
+# - requirements.yml installs from the collections' repositories, tests/all-roles.yml passes `ansible-playbook --syntax-check`,
 #   tests/local-probes.yml runs the check probes on the control node, tests/check-mode-probes.yml runs
 #   role tasks under --check, tests/hook-probes.yml runs the CLI's before and after hooks under the tag
 #   filters of a role-limited and a full apply, and ansible-lint passes.
@@ -65,7 +65,9 @@ fi
 # The collection under its FQCN, next to the pinned dependencies.
 mkdir -p "$COLLECTIONS/ansible_collections/ainova"
 ln -sfn "$ROOT" "$COLLECTIONS/ansible_collections/ainova/infra"
-ansible-galaxy collection install -r requirements.yml -p "$COLLECTIONS" >/dev/null
+# requirements.yml pins every collection, dependencies included, by commit of its repository: --no-deps keeps the
+# Galaxy catalog out of the install.
+ansible-galaxy collection install -r requirements.yml -p "$COLLECTIONS" --no-deps >/dev/null
 # Galaxy installs nothing when Ansible's default paths already hold the pinned versions (the control
 # container), so those paths stay on the search path after the scratch one.
 export ANSIBLE_COLLECTIONS_PATH="$COLLECTIONS:$HOME/.ansible/collections:/usr/share/ansible/collections"

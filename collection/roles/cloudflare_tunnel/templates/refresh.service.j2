@@ -1,0 +1,11 @@
+# Managed by the cloudflare_tunnel role; changes here are overwritten.
+[Unit]
+Description=Image refresh of tunnel connector {{ cloudflare_tunnel_name }} from {{ cloudflare_tunnel_image_tag }}
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ cloudflare_tunnel__script }} {{ cloudflare_tunnel__script_args | join(' ') }} refresh {{ cloudflare_tunnel_image_tag }} {{ cloudflare_tunnel_state_dir }}
+# A pull, then the new connector next to the old one and possibly the previous one again, each given the ready timeout.
+TimeoutStartSec={{ 3600 + 3 * (cloudflare_tunnel_ready_timeout | int) }}

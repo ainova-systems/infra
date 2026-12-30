@@ -134,3 +134,7 @@
   loop_control:
     loop_var: coding_agent_updates__entry
     label: "{{ coding_agent_updates__entry.item }}"
+
+- name: Remove the CLIs taken off coding_agent_updates_tools
+  ansible.builtin.include_tasks: remove.yml
+  when: coding_agent_updates__removed | length > 0

@@ -1,0 +1,52 @@
+---
+# cloudflare_tunnel: the Cloudflare tunnel connector (cloudflared) of one remotely managed tunnel as a Compose container
+# on the rootful daemon, joined to declared Docker networks so tunnel routes can name containers. The tunnel token is a
+# declared host secret: it reaches the container only as a root-only file it reads with --token-file. A new version
+# starts next to the running connector, which stops only once the new one is ready.
+
+# Image pinned by digest: <registry>/<repo>[:<tag>]@sha256:<64 hex>, cloudflared 2025.4.0 or later (--token-file).
+# Required unless cloudflare_tunnel_image_tag is set.
+cloudflare_tunnel_image: ""
+
+# Image refresh (opt-in): follow a tag instead of a digest pin. A timer pulls the tag inside the refresh window and
+# moves the connector to the new digest; apply keeps the last digest recorded on the host and pulls the tag only when
+# none is recorded. README "Image refresh".
+# Image followed by tag: <registry>/<repo>:<tag>, no digest. Empty: pinned by cloudflare_tunnel_image.
+cloudflare_tunnel_image_tag: ""
+# Refresh window: a systemd calendar expression (OnCalendar) of the times a refresh is tried. Required with the tag.
+cloudflare_tunnel_refresh_window: ""
+# Seconds a new connector (refresh or apply) has to answer 200 on /ready before it is given up.
+cloudflare_tunnel_ready_timeout: 120
+# Hours since the last successful refresh run after which check fails.
+cloudflare_tunnel_refresh_max_age_hours: 48
+# Root-owned directory of the refresh state: history (every digest taken), checked (last success), rejected.
+cloudflare_tunnel_state_dir: /var/lib/cloudflare-tunnel
+
+# Container and Compose project name, lowercase [a-z0-9_-]. A new version starts first as <name>-handover.
+cloudflare_tunnel_name: cloudflared
+
+# true: replace a container of the same name that another tool started, once the role's connector is ready.
+# Default false: such a container stops the run.
+cloudflare_tunnel_adopt: false
+
+# Existing Docker networks the connector joins besides its own, so tunnel routes reach containers by name. A bridge
+# network, or an attachable overlay network on a Swarm manager.
+cloudflare_tunnel_networks: []
+
+# Controller environment variable carrying the tunnel token: the name of the host's declared secret in infra.yaml
+# (hosts.<id>.secrets). Given, it is written to <base dir>/token (root, 0600); not given, an existing file is kept.
+cloudflare_tunnel_token_env: CLOUDFLARE_TUNNEL_TOKEN
+
+# Port of the connector's metrics server inside the container, where /ready answers. Never published on the host.
+cloudflare_tunnel_metrics_port: 2000
+
+# Extra arguments to `cloudflared tunnel` (before `run`), for example [--protocol, http2]. Arguments naming a token or
+# credential are refused: the token travels only as the file.
+cloudflare_tunnel_extra_args: []
+
+# Root-owned 0700 directory of the definition (compose.yml) and the token file.
+cloudflare_tunnel_base_dir: /etc/cloudflare-tunnel
+
+# Container log rotation.
+cloudflare_tunnel_log_max_size: 10m
+cloudflare_tunnel_log_max_file: 3

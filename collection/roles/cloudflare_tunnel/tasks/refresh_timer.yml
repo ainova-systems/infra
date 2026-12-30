@@ -1,0 +1,21 @@
+---
+# The refresh timer of a following host: root-owned system units.
+
+- name: Write the refresh units
+  ansible.builtin.template:
+    src: refresh.{{ item }}.j2
+    dest: "{{ cloudflare_tunnel__refresh_unit_dir }}/{{ cloudflare_tunnel__refresh_unit }}.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: cloudflare_tunnel__refresh_units
+
+# A changed window takes effect when the timer restarts; restarting a timer never runs its service.
+- name: Run the refresh timer
+  ansible.builtin.systemd_service:
+    name: "{{ cloudflare_tunnel__refresh_unit }}.timer"
+    daemon_reload: "{{ cloudflare_tunnel__refresh_units is changed }}"
+    enabled: true
+    state: "{{ 'restarted' if cloudflare_tunnel__refresh_units is changed else 'started' }}"
+  when: not ansible_check_mode

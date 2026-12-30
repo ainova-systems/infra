@@ -49,6 +49,16 @@
       # An unset source (an empty environment lookup) must stop the run, never widen a rule.
       - host_base_ssh_allow_from | reject('match', host_base__source_pattern) | list | length == 0
       - host_base_ssh_extra_users | reject('match', '^[a-z_][a-z0-9_-]{0,31}$') | list | length == 0
+      - host_base_coding_accounts is sequence and host_base_coding_accounts is not string
+      - host_base_coding_accounts | reject('mapping') | list | length == 0
+      - host_base_coding_accounts | rejectattr('name', 'defined') | list | length == 0
+      - host_base__coding_names | map('string') | reject('match', '^[a-z_][a-z0-9_-]{0,31}$') | list | length == 0
+      - host_base__coding_names | unique | length == host_base__coding_names | length
+      # A coding account never shares a name with an admin or root, so no admin login reads its keys elsewhere.
+      - host_base__coding_names | intersect(host_base__admin_names + ['root']) | length == 0
+      - host_base__coding | map(attribute='keys') | reject('sequence') | list | length == 0
+      - host_base__coding | map(attribute='keys') | select('string') | list | length == 0
+      - host_base__coding | map(attribute='keys') | flatten | map('string') | reject('match', host_base__key_pattern) | list | length == 0
       - host_base_firewall_allow | rejectattr('port', 'defined') | list | length == 0
       - host_base_firewall_allow | rejectattr('from', 'defined') | list | length == 0
       - host_base_firewall_allow | map(attribute='from') | map('string') | reject('match', host_base__source_pattern) | list | length == 0
@@ -68,7 +78,8 @@
       (type and body only, never a private key), a valid SSH port, at least one SSH source, and firewall
       items shaped {port, proto: tcp|udp, from: any|<address or CIDR>} (an empty source is refused), and
       host_base_extra_packages as distribution package names without versions, host_base_ssh_allow_tcp_forwarding
-      true, false, local or remote, and host_base_hostname empty or a lowercase hostname.
+      true, false, local or remote, host_base_hostname empty or a lowercase hostname, and host_base_coding_accounts
+      as {name, authorized_keys?} items with distinct names other than root and the admins, each key a public key.
     quiet: true
 
 # A run connecting as an account the role does not declare would take that account's sudo and SSH away mid-run.

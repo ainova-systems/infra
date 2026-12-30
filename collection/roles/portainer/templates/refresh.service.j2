@@ -1,0 +1,11 @@
+# Managed by the portainer role; changes here are overwritten.
+[Unit]
+Description=Image refresh of Portainer {{ portainer_name }} from {{ portainer_image_tag }}
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ portainer__command }} {{ portainer__script_args | join(' ') }} refresh {{ portainer_image_tag }} {{ portainer_state_dir }}
+# A pull, a copy of the data, the new version and possibly the previous one, each given the answer timeout.
+TimeoutStartSec={{ 3600 + 2 * (portainer_answer_timeout | int) }}

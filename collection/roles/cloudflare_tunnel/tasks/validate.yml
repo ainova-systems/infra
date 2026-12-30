@@ -1,0 +1,117 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system and architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['26.04', '24.04']
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: cloudflare_tunnel supports Ubuntu 26.04 and 24.04 on x86_64 with systemd only.
+    quiet: true
+
+- name: Assert the image, names and paths
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel_image is string
+      - cloudflare_tunnel_image_tag is string
+      - >-
+        (cloudflare_tunnel_image == '' and cloudflare_tunnel_image_tag is match(cloudflare_tunnel__tag_pattern))
+        or (cloudflare_tunnel_image_tag == '' and cloudflare_tunnel_image is match(cloudflare_tunnel__image_pattern))
+      - cloudflare_tunnel_refresh_window is string
+      - >-
+        not (cloudflare_tunnel__refresh | bool)
+        or cloudflare_tunnel_refresh_window is match(cloudflare_tunnel__window_pattern)
+      - cloudflare_tunnel_ready_timeout is integer and cloudflare_tunnel_ready_timeout >= 30
+      - cloudflare_tunnel_refresh_max_age_hours is integer and cloudflare_tunnel_refresh_max_age_hours >= 24
+      - cloudflare_tunnel_name is string and cloudflare_tunnel_name is match(cloudflare_tunnel__name_pattern)
+      - cloudflare_tunnel_adopt is boolean
+      - cloudflare_tunnel_networks is sequence and cloudflare_tunnel_networks is not string
+      - >-
+        cloudflare_tunnel_networks | select('string') | select('match', cloudflare_tunnel__network_pattern) | list | length
+        == cloudflare_tunnel_networks | length
+      - cloudflare_tunnel_networks | unique | length == cloudflare_tunnel_networks | length
+      - cloudflare_tunnel_networks | intersect(['bridge', 'host', 'none', 'default']) | length == 0
+      - cloudflare_tunnel_token_env is string and cloudflare_tunnel_token_env is match('^[A-Z][A-Z0-9_]*$')
+      - cloudflare_tunnel_metrics_port is integer and cloudflare_tunnel_metrics_port >= 1 and cloudflare_tunnel_metrics_port <= 65535
+      - cloudflare_tunnel_extra_args is sequence and cloudflare_tunnel_extra_args is not string
+      - cloudflare_tunnel_extra_args | select('string') | list | length == cloudflare_tunnel_extra_args | length
+      - cloudflare_tunnel_extra_args | select('search', cloudflare_tunnel__secret_arg_pattern) | list | length == 0
+      - cloudflare_tunnel_extra_args | select('search', '^--metrics') | list | length == 0
+      - cloudflare_tunnel_base_dir is match('^/[^ %:]+$') and cloudflare_tunnel_base_dir != '/'
+      - cloudflare_tunnel_state_dir is match('^/[^ %]+$') and cloudflare_tunnel_state_dir != '/'
+      - cloudflare_tunnel_log_max_file is integer and cloudflare_tunnel_log_max_file >= 1
+      - cloudflare_tunnel_log_max_size is string and cloudflare_tunnel_log_max_size is match('^[0-9]+[kmg]$')
+    fail_msg: >-
+      Set exactly one of cloudflare_tunnel_image (pinned by @sha256 digest) and cloudflare_tunnel_image_tag
+      (<registry>/<repo>:<tag>, with cloudflare_tunnel_refresh_window a systemd calendar expression);
+      cloudflare_tunnel_ready_timeout at least 30 seconds, cloudflare_tunnel_refresh_max_age_hours at least 24;
+      cloudflare_tunnel_name lowercase [a-z0-9_-] of at most 53 characters; cloudflare_tunnel_networks existing network
+      names (not bridge, host, none or default); cloudflare_tunnel_token_env an environment variable name;
+      cloudflare_tunnel_metrics_port a port; cloudflare_tunnel_extra_args strings naming no token, credential, secret,
+      password or key and no --metrics; absolute paths without spaces or %.
+    quiet: true
+
+- name: Read the refresh window as systemd parses it
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, --, "{{ cloudflare_tunnel_refresh_window }}"]
+  register: cloudflare_tunnel__window
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Assert the refresh window is a calendar expression
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel__window.rc == 0
+    fail_msg: >-
+      systemd does not accept cloudflare_tunnel_refresh_window '{{ cloudflare_tunnel_refresh_window }}': give an OnCalendar expression
+      such as *-*-* 02..04:00/10:00.
+    quiet: true
+  when: cloudflare_tunnel__refresh | bool
+
+- name: Read the Docker daemon
+  ansible.builtin.command:
+    argv: [docker, info, --format, json]
+  register: cloudflare_tunnel__docker_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the Compose plugin version
+  ansible.builtin.command:
+    argv: [docker, compose, version, --short]
+  register: cloudflare_tunnel__compose_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the Docker socket
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: cloudflare_tunnel__socket
+
+- name: Assert a rootful daemon with Compose v2 behind a root-owned socket
+  ansible.builtin.assert:
+    that:
+      - cloudflare_tunnel__docker_info.rc == 0
+      - (cloudflare_tunnel__docker_info.stdout | from_json).ServerVersion is defined
+      - >-
+        (cloudflare_tunnel__docker_info.stdout | from_json).SecurityOptions | default([])
+        | select('search', 'rootless') | list | length == 0
+      - >-
+        (cloudflare_tunnel__docker_info.stdout | from_json).Swarm.LocalNodeState | default('inactive') == 'inactive'
+        or ((cloudflare_tunnel__docker_info.stdout | from_json).Swarm.ControlAvailable | default(false)
+            and (cloudflare_tunnel__docker_info.stdout | from_json).Swarm.Managers | default(0) == 1
+            and (cloudflare_tunnel__docker_info.stdout | from_json).Swarm.Nodes | default(0) == 1)
+      - cloudflare_tunnel__compose_version.rc == 0
+      - cloudflare_tunnel__compose_version.stdout is version('2.18.0', '>=')
+      - cloudflare_tunnel__socket.stat.exists
+      - cloudflare_tunnel__socket.stat.issock
+      - cloudflare_tunnel__socket.stat.uid == 0
+    fail_msg: >-
+      cloudflare_tunnel needs a running rootful Docker daemon (apply container_engine with mode rootful first), standalone or
+      the single manager of a one-node Swarm, Compose >= 2.18 and a root-owned socket at /var/run/docker.sock.
+    quiet: true

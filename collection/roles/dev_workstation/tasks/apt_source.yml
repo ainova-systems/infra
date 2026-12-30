@@ -1,6 +1,22 @@
 ---
 # One signed apt source: download the key to staging, accept it only when its primary-key fingerprints
 # equal the pinned set, then install key, source and a version pin. Loop var: dev_workstation_source.
+# A dry run of a host the role has not staged the key on yet (a first install: the staging directory does not exist)
+# downloads nothing: it reports the key it would fetch and the fingerprints it would require, and skips what needs
+# the key. A staged key is verified as on an apply.
+
+- name: Read the staged signing key - {{ dev_workstation_source.name }}
+  ansible.builtin.stat:
+    path: "{{ dev_workstation_state_dir }}/{{ dev_workstation_source.name }}.key"
+    get_checksum: false
+  register: dev_workstation_key_staged
+
+- name: Report the signing key a first install downloads - {{ dev_workstation_source.name }}
+  ansible.builtin.debug:
+    msg: >-
+      would download {{ dev_workstation_source.key_url }} and trust it only with primary fingerprints
+      {{ dev_workstation_source.fingerprints | join(', ') }}
+  when: dev_workstation__key_pending | bool
 
 - name: Download the signing key to staging - {{ dev_workstation_source.name }}
   ansible.builtin.get_url:
@@ -10,6 +26,7 @@
     group: root
     mode: "0644"
     force: true
+  when: not dev_workstation__key_pending | bool
 
 - name: Read the staged key's primary fingerprints - {{ dev_workstation_source.name }}
   ansible.builtin.shell:
@@ -23,6 +40,7 @@
   register: dev_workstation_key_listing
   changed_when: false
   check_mode: false
+  when: not dev_workstation__key_pending | bool
 
 - name: Assert the staged key is the pinned key - {{ dev_workstation_source.name }}
   ansible.builtin.assert:
@@ -30,6 +48,7 @@
       - dev_workstation_key_listing.stdout_lines == dev_workstation_source.fingerprints | sort
     fail_msg: "{{ dev_workstation_source.name }} signing key fingerprints differ from the pin; nothing was trusted."
     quiet: true
+  when: not dev_workstation__key_pending | bool
 
 - name: Install the verified key - {{ dev_workstation_source.name }}
   ansible.builtin.copy:
@@ -39,6 +58,7 @@
     owner: root
     group: root
     mode: "0644"
+  when: not dev_workstation__key_pending | bool
 
 - name: Install the source and its version pin - {{ dev_workstation_source.name }}
   ansible.builtin.copy:

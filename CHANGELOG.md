@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-30
+
+### Security
+
+- The dependency collections, their own dependencies included, install from their repositories at the full commit of each release tag with `--no-deps`, so no run, validation or control-container build asks the Galaxy catalog, and an archive replaced under the same version can no longer reach a run ([decision 0008](decisions/0008-collections-pinned-by-commit-without-galaxy.md)); a project that installs the collection without the CLI copies the new `requirements.yml` entries and adds `--no-deps`. A project locked to an earlier release still installs through Galaxy until `infra update`.
+- ansible-core 2.21.7, which fixes CVE-2026-130644 (installing a malicious collection).
+
+### Added
+
+- Dependabot opens weekly version updates for the CLI's npm packages, the collection's Python toolchain, the control container's base image and the GitHub Actions; for ansible-core it offers only patch releases, since 2.21 is the newest line on the container's Python 3.12, and security updates are not held back.
+
+### Fixed
+
+- A collection install that fails, such as a pinned commit the repository no longer serves, stops the run with a message and leaves no partial install in the runner's cache.
+
+## [0.7.1] - 2026-12-23
+
+### Fixed
+
+- `host_collector` sends `system.cpu.time` and `system.cpu.utilization` per core again: collector 0.157.0 made the `cpu` attribute opt-in, so both arrived summed over all cores and receivers showed one core and a negative CPU percentage.
+
+## [0.7.0] - 2026-12-20
+
+### Changed
+
+- OpenCode is no longer installed by default by `coding_agent_updates` or `agent_workstation`, nor its Herdr integration: OpenCode 2.x serves every account of a host from one unauthenticated loopback port, so one account could drive another's agent. A host that used the defaults loses OpenCode on its next apply; add `opencode` back only on a host with a single coding account.
+- `coding_agent_updates` and `agent_workstation` remove what they installed for a CLI, tool or Herdr integration taken off their lists (version directories, wrappers, current selection, updater state, command links, the Herdr integration and, for `herdr`, its user unit), and their checks fail while any of it remains.
+
+### Fixed
+
+- `github_actions_runner`: a failed registration or deregistration reports what the command printed on standard error as well as standard output, so a refusal from Compose no longer leaves the message empty after the colon.
+
+## [0.6.0] - 2026-12-20
+
+### Changed
+
+- Every coding account logs in over SSH as itself, on every host, with keys only root can change. `host_base` lists each `dev_workstation` account in `AllowUsers` and has sshd read its keys (its `authorized_keys`, else `host_base_admin_keys`) only from the root-owned `/etc/ssh/authorized_keys/<name>`, never from the account's home, so a process running as the account can no longer add a key. The next apply moves an existing host without a manual step or a moment without login; a key that sits only in the account's own `~/.ssh/authorized_keys` stops working ([decision 0007](decisions/0007-one-login-route-for-coding-accounts.md)).
+- `infra connect` logs in as a coding account itself for every action, `code` included; the admin and `sudo` route stays only for a target whose account takes no login. `direct` in `infra.yaml` is no longer read: `infra validate` reports it, and a `host_base_ssh_extra_users` entry naming a coding account, as warnings to remove.
+- `host_base` reloads sshd after `sshd -t` instead of restarting it, and only when the configuration changed; it records the configuration it last reloaded in `/var/lib/host-base/`. It refuses a coding account named like an admin account or `root`.
+- `host_base`'s check fails when sshd would read a coding account's keys from another file or from a path the account can write, when the root-owned key file differs from the declared keys or is not `root:root 0644`, or when `AllowUsers` lacks the account. `dev_workstation` no longer writes or checks `~/.ssh/authorized_keys`.
+
+## [0.5.15] - 2026-12-20
+
+### Fixed
+
+- `github_actions_runner`: removing a runner that follows an image tag deregisters it from the forge. The removal used to stop with `Deregistration of <name> failed (rc 1)`, because Compose was called without the image the definition reads. Runners pinned by digest were not affected.
+
+## [0.5.14] - 2026-12-19
+
+### Added
+
+- `agent_workstation` can opt all coding accounts into shared Codex approval settings and a minimum project documentation limit, including with externally installed CLIs.
+
+## [0.5.13] - 2026-12-18
+
+### Added
+
+- `agent_workstation` can install Herdr Core (`hc`) alone or alongside Herdr TUI, preserving running consoles and adopting a matching per-account Core installation.
+
+## [0.5.12] - 2026-12-15
+
+### Added
+
+- `portainer` role: Portainer CE on a Docker host, standalone or a one-node Swarm, published on a declared address and port and pinned by digest or following a tag inside a nightly window. Its data is copied before every version change and restored with the previous version when the new one does not answer its status API; an existing container and data volume move over with `portainer_adopt: true`. Hosts that do not list the role are unchanged.
+- `cloudflare_tunnel` role: the Cloudflare tunnel connector of a remotely managed tunnel on declared Docker networks, its token a declared host secret that reaches the connector only as a root-only file. A new version, pinned or from a followed tag, starts next to the running connector, which stops only once the new one is ready; `check` fails when the connector is not ready. Hosts that do not list the role are unchanged.
+
+## [0.5.11] - 2026-12-10
+
+### Added
+
+- `github_actions_runner`: `github_actions_runner_cpu_overcommit` lets the runners' CPU limits together exceed the host's vCPUs by a factor, for a host whose runners seldom all work at once. The default `1` keeps the refusal as it was.
+
+## [0.5.10] - 2026-12-09
+
+### Added
+
+- `github_actions_runner`: a runner can follow an image tag instead of a digest pin (`image_tag`, `refresh_window`). A daily timer inside the window moves an idle runner to the tag's new digest, goes back to the previous one when the new image does not start listening, and records every digest taken; `check` reports the digest and fails when no refresh succeeded within 48 hours. Hosts that do not opt in are unchanged.
+
 ### Changed
 
 - `host_collector`: the host metrics include `system.cpu.utilization`, so a receiver that shows a host's CPU percentage reads a real value instead of a negative one; `system.cpu.logical.count`, which it reads for the core count, is enabled explicitly rather than left to the collector's default.
@@ -16,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI: `infra apply` creates the runner registration and removal tokens for the repository or organization the host's `github_actions_runner_scope_url` names, instead of always for the project's origin repository.
 - Contributing: the core pack moved to 0.18.4, whose `git-verify-pr` and `git-review-pr` take their digests from a script instead of computing them by hand.
 - Contributing: the guarded merge script reads a standing check to its *Why* line, also across a blank line, so its steps digest agrees with the one core's `git-verify-pr` reports and a fresh `ai:verified` no longer reads as stale.
+- `dev_workstation`: a dry run (`infra plan`) of a new host runs through the role and writes nothing. It used to fail at the sudo-rights assert of coding accounts not created yet on Ubuntu 26.04, whose sudo-rs answers `user '<name>' not found`, and then at the signing key download into a directory only the apply creates. It now reports the signing key, Node.js, .NET SDKs, GitHub CLI and account setup a first install adds, and verifies and installs them on the apply as before.
+- `dev_workstation`: `dev_workstation_gh_version` installs again, also once a newer gh is out. The role installs the pinned release's `.deb` from GitHub, verified against the release's checksums file, instead of the GitHub CLI apt repository, which serves only its newest release; an apply removes the apt source and pin earlier releases wrote, and the check reports the installed gh version.
 
 ## [0.5.9] - 2026-12-09
 

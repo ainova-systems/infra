@@ -54,9 +54,9 @@ export interface ConnectTarget {
   name: string;
   host: string;
   account: string;
-  /** The account itself accepts the operator key; otherwise the admin connects and sudoes to it. */
-  direct: boolean;
   ui: Ui[];
+  /** The manifest still sets `direct`, which no longer changes anything: every coding account takes its own login. */
+  leftoverDirect?: true;
   /** The operator command infra setup defines as `infra connect <name> ui`. */
   command?: string;
 }
@@ -305,18 +305,19 @@ export function parseManifest(raw: unknown, where = MANIFEST): Manifest {
   const connect: ConnectTarget[] = [];
   if (raw.connect !== undefined) {
     if (!isRecord(raw.connect)) {
-      reader.fail('connect', 'must map target names to {host, account, direct}');
+      reader.fail('connect', 'must map target names to {host, account}');
     } else {
       for (const [name, spec] of Object.entries(raw.connect)) {
         const at = `connect.${name}`;
         if (!ID.test(name)) reader.fail(at, 'target names are lowercase kebab-case');
         if (!isRecord(spec)) {
-          reader.fail(at, 'must be a mapping {host, account, direct}');
+          reader.fail(at, 'must be a mapping {host, account}');
           continue;
         }
         reader.keys(at, spec, ['host', 'account', 'direct', 'ui', 'command']);
         const host = reader.string(`${at}.host`, spec.host, ID);
         const account = reader.string(`${at}.account`, spec.account, ACCOUNT);
+        // Read until projects drop it: infra validate reports the leftover key and how to remove it.
         if (spec.direct !== undefined && typeof spec.direct !== 'boolean') reader.fail(`${at}.direct`, 'must be true or false');
         if (host && !(isRecord(raw.hosts) && host in raw.hosts)) {
           reader.fail(`${at}.host`, `'${host}' is not a declared host`);
@@ -329,7 +330,7 @@ export function parseManifest(raw: unknown, where = MANIFEST): Manifest {
         } else if (command && ui.length === 0) {
           reader.fail(`${at}.command`, 'names the command of the UIs, but the target declares no ui');
         }
-        if (host && account) connect.push({ name, host, account, direct: spec.direct === true, ui, ...(command ? { command } : {}) });
+        if (host && account) connect.push({ name, host, account, ui, ...(command ? { command } : {}), ...(spec.direct !== undefined ? { leftoverDirect: true as const } : {}) });
       }
     }
   }

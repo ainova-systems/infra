@@ -15,9 +15,14 @@ receivers:
     collection_interval: {{ host_collector_metrics_interval }}
     scrapers:
       cpu:
+        # Per core: since collector 0.157.0 the cpu attribute is opt-in, and without it both series arrive summed over all cores.
         metrics:
+          system.cpu.time:
+            enabled: true
+            attributes: [cpu, state]
           system.cpu.utilization:
             enabled: true
+            attributes: [cpu, state]
           system.cpu.logical.count:
             enabled: true
       load: {}

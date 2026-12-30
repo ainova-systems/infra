@@ -19,8 +19,14 @@ host_base_ssh_port: 22
 # Sources allowed to reach SSH through the firewall: "any" or CIDRs.
 host_base_ssh_allow_from:
   - any
-# Accounts besides the admin allowed to log in over SSH.
+# Further accounts besides the admins and the coding accounts allowed to log in over SSH, with keys from their
+# own ~/.ssh/authorized_keys (a deploy account, for example).
 host_base_ssh_extra_users: []
+# Coding accounts: each logs in over SSH as itself, with keys only root can change. sshd reads them from
+# /etc/ssh/authorized_keys/<name> (root:root 0644) and never from the account's home, and AllowUsers lists the
+# account. Each item: {name, authorized_keys?}; the keys default to host_base_admin_keys, other keys of an item
+# are ignored. Default: the accounts dev_workstation creates.
+host_base_coding_accounts: "{{ dev_workstation_accounts | default([]) }}"
 # TCP forwarding for SSH sessions: false (default) refuses it; true allows it (an editor's remote-SSH
 # extension and `ssh -L` tunnels need it). "local" or "remote" allow one direction only.
 host_base_ssh_allow_tcp_forwarding: false

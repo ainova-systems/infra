@@ -1,0 +1,36 @@
+---
+- name: Manage opt-in Codex preferences
+  when: agent_workstation_codex_preferences
+  block:
+    - name: Inspect or apply root Codex preferences as each coding account
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -S
+          - -B
+          - "-"
+          - "{{ item }}"
+          - "{{ agent_workstation__preferences_mode }}"
+        stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/codex_preferences.py') }}"
+        expand_argument_vars: false
+      become: true
+      become_user: "{{ item }}"
+      check_mode: false
+      register: agent_workstation__preferences
+      changed_when: agent_workstation__preferences_mode != 'check' and agent_workstation__preferences.stdout != ''
+      loop: "{{ agent_workstation_accounts | map(attribute='name') }}"
+
+    - name: Show required Codex preferences
+      ansible.builtin.debug:
+        msg: "{{ item.item }} needs {{ item.stdout }}"
+      loop: "{{ agent_workstation__preferences.results | selectattr('stdout') }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Check Codex preferences for drift
+      ansible.builtin.assert:
+        that: agent_workstation__preferences.results | selectattr('stdout') | list | length == 0
+        fail_msg: Codex root preferences differ from the requested settings
+        quiet: true
+      when: agent_workstation__preferences_mode == 'check'

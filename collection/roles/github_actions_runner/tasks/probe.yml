@@ -76,6 +76,16 @@
     quiet: true
   when: github_actions_runner__registered
 
+# Read as the account that writes it (rootless), so a link in the state directory never makes root read its target.
+- name: Read the image refresh history of {{ github_actions_runner__name }}
+  ansible.builtin.command:
+    argv: "{{ github_actions_runner__as_account + ['cat', '--', github_actions_runner__refresh_dir ~ '/history'] }}"
+  register: github_actions_runner__refresh_history
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: github_actions_runner__refresh | bool
+
 - name: Read the container of {{ github_actions_runner__name }}
   ansible.builtin.command:
     argv: "{{ github_actions_runner__docker + ['container', 'inspect', '--', github_actions_runner__name] }}"

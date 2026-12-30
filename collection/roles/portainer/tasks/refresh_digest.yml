@@ -1,0 +1,62 @@
+---
+# The digest a following host runs. Apply never moves the image: it takes the last digest recorded on the host, so it
+# never goes back behind a refresh, and pulls the tag only when none is recorded (the first apply in this mode, or
+# after the followed tag changed).
+
+- name: Create the refresh state directory
+  ansible.builtin.file:
+    path: "{{ portainer_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Report the first pull of {{ portainer_image_tag }}
+  ansible.builtin.debug:
+    msg: would pull {{ portainer_image_tag }} and record its digest; no digest of that tag is recorded yet
+  when:
+    - ansible_check_mode
+    - portainer__recorded == ''
+
+- name: Pull {{ portainer_image_tag }}
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ portainer_image_tag }}"]
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - portainer__recorded == ''
+
+- name: Read the digest of {{ portainer_image_tag }}
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --, "{{ portainer_image_tag }}"]
+  register: portainer__refresh_pulled
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - portainer__recorded == ''
+
+- name: Assert the pulled tag carries a digest of its repository
+  ansible.builtin.assert:
+    that:
+      - portainer__pulled is match(portainer__image_pattern)
+    fail_msg: >-
+      {{ portainer_image_tag }} was pulled but names no digest of {{ portainer__image_repo }}; the image refresh needs
+      a tag served by a registry.
+    quiet: true
+  when: portainer__refresh_pulled is not skipped
+
+# Every digest taken goes to the history and the journal, as the update script records its own.
+- name: Record the first digest
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - "{{ portainer__record_first }}"
+      - sh
+      - "{{ portainer_image_tag }}"
+      - "{{ portainer__pulled }}"
+      - "{{ portainer_state_dir }}"
+      - "{{ portainer_name }}"
+    expand_argument_vars: false
+  changed_when: true
+  when: portainer__refresh_pulled is not skipped

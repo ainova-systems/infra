@@ -1,7 +1,7 @@
 # ainova.infra
 
 Generic, provider-neutral Ansible roles for the hosts an AI-first team runs: baseline and hardening, container
-engine, self-hosted CI runners, Compose and Swarm hosts, developer and coding-agent workstations, channel-updated
+engine, self-hosted CI runners, Compose and Swarm hosts, Portainer and a Cloudflare tunnel connector, developer and coding-agent workstations, channel-updated
 coding-agent CLIs, host telemetry over OpenTelemetry, and a read-only health floor. Shipped as the collection
 `ainova.infra`.
 
@@ -18,15 +18,17 @@ are the [infra packs](../packs/README.md) in this repository.
 
 | Role | Responsibility | Key variables |
 |---|---|---|
-| `host_base` | Named admin account and public keys, key-only SSH (`devsec.hardening.ssh_hardening`), `ufw` default-deny inbound with explicit allows, unattended security updates, time sync, hostname, extra distribution packages | `host_base_admin_user`, `host_base_admin_keys`, `host_base_firewall_allow`, `host_base_hostname`, `host_base_extra_packages` |
+| `host_base` | Named admin account and public keys, key-only SSH (`devsec.hardening.ssh_hardening`), a direct login for each coding account with root-owned keys, `ufw` default-deny inbound with explicit allows, unattended security updates, time sync, hostname, extra distribution packages | `host_base_admin_user`, `host_base_admin_keys`, `host_base_coding_accounts`, `host_base_firewall_allow`, `host_base_hostname`, `host_base_extra_packages` |
 | `container_engine` | Docker Engine pinned and held, `rootful` or `rootless` per account, log rotation, one scheduled prune timer per daemon, login-shell `DOCKER_HOST` for rootless accounts | `container_engine_mode`, `container_engine_version`, `container_engine_rootless_accounts`, `container_engine_cleanup` |
 | `github_actions_runner` | Self-hosted runners as Compose containers on the rootful daemon or one account's rootless daemon, with labels and CPU/memory limits changed in place; registers only when unregistered, token supplied at run time and never stored; adopts registered volumes; deregisters on `state: absent` | `github_actions_runner_daemon`, `github_actions_runner_scope_url`, `github_actions_runner_image`, `github_actions_runner_instances` |
 | `compose_host` | Host ready for pipeline-driven Compose stacks: unprivileged deploy account, stack directories, private env-file location | `compose_host_deploy_user`, `compose_host_stack_dirs` |
 | `swarm_node` | Initialize or join a Swarm as manager or worker; cluster ports open to listed peers only | `swarm_node_role`, `swarm_node_peers`, `swarm_node_advertise_addr` |
+| `portainer` | Portainer CE as a Compose container on a declared address and port, pinned by digest or following a tag in a nightly window; its data copied before every version change and restored when the new version does not answer; adopts an existing container and volume | `portainer_image`, `portainer_image_tag`, `portainer_publish_address`, `portainer_volume` |
+| `cloudflare_tunnel` | The Cloudflare tunnel connector of one remotely managed tunnel as a Compose container on declared networks, its token a declared secret in a root-only file; a new version starts next to the running one, which stops only once the new one is ready | `cloudflare_tunnel_image`, `cloudflare_tunnel_image_tag`, `cloudflare_tunnel_networks`, `cloudflare_tunnel_token_env` |
 | `host_health` | Check-only: uptime, memory, disk, failed units, container engine up, optional backup freshness under an S3-compatible prefix | `host_health_min_free_disk_pct`, `host_health_min_free_mem_pct`, `host_health_backup` |
 | `role_checks` | Runs each listed role's read-only check and reports every failed control in one run | `role_checks_roles`, `role_checks_only` |
 | `dev_workstation` | Per coding account: workspace, SSH login keys, Git identity, pinned toolchain and tools, forge CLI with a scope-token wrapper, Intelligence CLI with a pinned or channel update timer, per-scope Git credentials for any HTTPS forge | `dev_workstation_accounts`, `dev_workstation_extra_packages`, `dev_workstation_npm_tools` |
-| `agent_workstation` | Per account: pinned (or externally owned) coding-agent CLIs, terminal tools, Herdr, shared browser for automation, hidden-input credential and service-token helper | `agent_workstation_accounts`, `agent_workstation_tools`, `agent_workstation_coding_cli_mode` |
+| `agent_workstation` | Per account: pinned (or externally owned) coding-agent CLIs, terminal tools, Herdr TUI and optional Herdr Core, shared browser for automation, hidden-input credential and service-token helper | `agent_workstation_accounts`, `agent_workstation_tools`, `agent_workstation_coding_cli_mode` |
 | `coding_agent_updates` | Coding-agent CLIs on a vendor release channel for listed accounts, updated on a timer without restarting sessions; digest or signed-repository verified, unpacked and tested as `nobody` | `coding_agent_updates_accounts`, `coding_agent_updates_channel`, `coding_agent_updates_interval_hours` |
 | `operator_runtime` | Per account and project: the Operator runtime as the user service `operator@<project>` with its environment file and lingering, around a CLI the account installs itself or a user timer keeps on an npm dist-tag without downgrading a local build | `operator_runtime_instances`, `operator_runtime_update_mode`, `operator_runtime_path` |
 | `tailscale` | The Tailscale client at a pinned version from the vendor's signed repository, with SSH and declared ports allowed on the tailnet interface only; the host never advertises a route or exit node; joining is the owner's | `tailscale_version`, `tailscale_firewall_allow` |
@@ -50,29 +52,26 @@ the forge in its name; every other name is forge-neutral.
 ## Consuming the collection
 
 Through the CLI, a project names the roles of each host in `infra.yaml` and the CLI generates the plays below. Without
-it, a project pins this repository by tag next to the exact versions of the dependencies in
-[requirements.yml](requirements.yml), in its own `requirements.yml`:
+it, a project pins this repository by tag in its own `requirements.yml`, followed by every entry of
+[requirements.yml](requirements.yml) unchanged: each dependency collection, its own dependencies included, from its
+repository at the full commit of its release tag, with a comment naming the collection and its version.
 
 ```yaml
 collections:
   - name: git+https://github.com/ainova-systems/infra.git#/collection,v0.5.0
-  - name: devsec.hardening
-    version: 11.0.0
-  - name: community.docker
-    version: 5.4.0
-  - name: community.general
-    version: 14.0.0
-  - name: ansible.posix
-    version: 2.2.2
-  - name: amazon.aws
-    version: 12.1.0
+  # devsec.hardening 11.0.0
+  - name: https://github.com/dev-sec/ansible-collection-hardening.git
+    type: git
+    version: c60ead8a091cc41ce6d0cf1cd40fcc95027defce
+  # ...and the other entries of requirements.yml
 ```
 
 Install into a Git-ignored path of the project, never globally, with the Python toolchain of
-[requirements.txt](requirements.txt):
+[requirements.txt](requirements.txt). `--no-deps` installs exactly the listed commits and never asks the Galaxy
+catalog, so a dependency missing from the list fails the run instead of arriving by version number:
 
 ```bash
-ansible-galaxy collection install -r requirements.yml -p .ansible/collections
+ansible-galaxy collection install -r requirements.yml -p .ansible/collections --no-deps
 ```
 
 A fork switches only the URL to its own repository and keeps the tag discipline. Moving to a new release is a

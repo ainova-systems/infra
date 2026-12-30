@@ -1,0 +1,34 @@
+---
+# Apply only, after the probe and before the first change: the container name and the data volume belong to this role
+# (or are adopted deliberately), and every declared network can be joined.
+
+- name: Assert the container name and data volume are owned by this role
+  ansible.builtin.assert:
+    that:
+      - not portainer__foreign or (portainer_adopt and portainer__holds_volume)
+      - portainer__definition_stat.stat.exists or portainer_adopt or not portainer__volume_exists
+      - not portainer__volume_exists or portainer__volume_driver == 'local'
+    fail_msg: >-
+      {{ portainer__ownership_problems | join('; ') }}. Nothing was changed. Set portainer_adopt: true with
+      portainer_volume naming the volume the existing container mounts at {{ portainer__data_path }} to take both over
+      deliberately.
+    quiet: true
+  vars:
+    portainer__ownership_problems: >-
+      {{ ([('container ' ~ portainer_name ~ ' was not created by the portainer role'
+            ~ (' and does not mount volume ' ~ portainer_volume ~ ' at ' ~ portainer__data_path
+               if portainer_adopt and not portainer__holds_volume else ''))]
+          if portainer__foreign and not (portainer_adopt and portainer__holds_volume) else [])
+         + (['volume ' ~ portainer_volume ~ ' exists without the definition of the portainer role']
+            if not portainer__definition_stat.stat.exists and not portainer_adopt and portainer__volume_exists else [])
+         + (['volume ' ~ portainer_volume ~ ' uses driver ' ~ portainer__volume_driver ~ ', not local']
+            if portainer__volume_exists and portainer__volume_driver != 'local' else []) }}
+
+- name: Assert the declared networks can be joined
+  ansible.builtin.assert:
+    that:
+      - portainer__network_problems | length == 0
+    fail_msg: >-
+      {{ portainer__network_problems | map('regex_replace', '^', 'network ') | join('; ') }}. Nothing was changed. A plain container joins an existing
+      bridge network, or an overlay network created with --attachable on the Swarm manager.
+    quiet: true

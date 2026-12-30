@@ -38,9 +38,35 @@
     group: "{{ github_actions_runner__def_gid }}"
     mode: "{{ github_actions_runner__dir_mode }}"
 
+- name: Create the directory of the image refresh script
+  ansible.builtin.file:
+    path: "{{ github_actions_runner__refresh_command | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_actions_runner__refresh_any | bool
+
+# Root-owned: rootless, the runner account runs it and cannot change it.
+- name: Install the image refresh script
+  ansible.builtin.copy:
+    src: github-actions-runner-refresh.sh
+    dest: "{{ github_actions_runner__refresh_command }}"
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_actions_runner__refresh_any | bool
+
 - name: Converge runner instances
   ansible.builtin.include_tasks: instance.yml
   loop: "{{ github_actions_runner_instances }}"
   loop_control:
     loop_var: github_actions_runner_instance
     label: "{{ github_actions_runner_instance.name }}"
+
+# After the instances, whose leaving timers no longer run it.
+- name: Remove the image refresh script when no runner follows a tag
+  ansible.builtin.file:
+    path: "{{ github_actions_runner__refresh_command }}"
+    state: absent
+  when: not (github_actions_runner__refresh_any | bool)

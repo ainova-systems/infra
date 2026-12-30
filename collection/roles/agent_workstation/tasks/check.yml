@@ -8,9 +8,13 @@
       - ansible_facts.distribution == 'Ubuntu'
       - ansible_facts.distribution_version in ['26.04', '24.04']
       - ansible_facts.architecture == 'x86_64'
+      - agent_workstation_codex_preferences is boolean
       - agent_workstation_accounts | length > 0
     fail_msg: agent_workstation supports Ubuntu 26.04 and 24.04 on x86_64 with at least one account
     quiet: true
+
+- name: Validate tool selection and pins
+  ansible.builtin.import_tasks: validate-tools.yml
 
 - name: Read pinned tool markers
   ansible.builtin.command:
@@ -37,7 +41,8 @@
 - name: Read installed tool executables
   ansible.builtin.stat:
     path: "{{ item.path }}"
-    get_checksum: false
+    get_checksum: "{{ item.executable_sha256 != '' }}"
+    checksum_algorithm: sha256
   register: agent_workstation__check_exec
   loop: "{{ agent_workstation__tools }}"
   loop_control:
@@ -48,7 +53,8 @@
     that:
       - item.stat.exists and item.stat.isreg and not item.stat.islnk and item.stat.executable
       - item.stat.pw_name == 'root' and not item.stat.wgrp and not item.stat.woth
-    fail_msg: "{{ item.item.path }} is missing, a link, or writable by others"
+      - item.item.executable_sha256 == '' or item.stat.checksum == item.item.executable_sha256
+    fail_msg: "{{ item.item.path }} is missing, unsafe or differs from its executable digest"
     quiet: true
   loop: "{{ agent_workstation__check_exec.results }}"
   loop_control:
@@ -97,6 +103,44 @@
   loop: "{{ agent_workstation__check_system_links.results }}"
   loop_control:
     label: "{{ item.item.command }}"
+
+- name: Read the tool directories
+  ansible.builtin.command:
+    argv: [find, "{{ agent_workstation_root }}/tools/", -mindepth, "1", -maxdepth, "1", -type, d, -printf, '%f\n']
+  register: agent_workstation__tool_dirs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the wrappers and system links of removed tools
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  register: agent_workstation__check_removed
+  loop: >-
+    {{ agent_workstation__removed_commands | selectattr('wrap') | map(attribute='command')
+       | map('regex_replace', '^', agent_workstation_wrapper_dir ~ '/') | list
+       + agent_workstation__removed_commands | selectattr('link', 'equalto', 'system') | map(attribute='command')
+         | map('regex_replace', '^', '/usr/local/bin/') | list }}
+
+- name: Check removed tools left nothing behind
+  ansible.builtin.assert:
+    that:
+      - agent_workstation__removed_dirs | length == 0
+      - agent_workstation__check_leftovers | length == 0
+    fail_msg: >-
+      tools taken off agent_workstation_enabled_tools are still installed:
+      {{ (agent_workstation__removed_dirs | map('regex_replace', '^', agent_workstation_root ~ '/tools/') | list
+          + agent_workstation__check_leftovers) | join(', ') }}; apply agent_workstation
+    quiet: true
+  vars:
+    agent_workstation__check_leftovers: >-
+      {{ agent_workstation__check_removed.results | selectattr('stat.exists')
+         | rejectattr('item', 'match', '^/usr/local/bin/') | map(attribute='item') | list
+         + agent_workstation__check_removed.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk')
+           | selectattr('item', 'match', '^/usr/local/bin/')
+           | selectattr('stat.lnk_target', 'match', agent_workstation__managed_link) | map(attribute='item') | list }}
 
 - name: Read managed agent-auth files
   ansible.builtin.command:
@@ -157,6 +201,11 @@
   loop_control:
     loop_var: agent_workstation__check_entry
     label: "{{ agent_workstation__check_entry.item.name }}"
+
+- name: Verify account Codex preferences
+  ansible.builtin.import_tasks: codex-preferences.yml
+  vars:
+    agent_workstation__preferences_mode: check
 
 - name: Report credential-dependent state
   ansible.builtin.debug:

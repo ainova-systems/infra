@@ -7,8 +7,12 @@
 # rights.
 coding_agent_updates_accounts: []
 
-# CLIs kept current: keys of coding_agent_updates_sources.
-coding_agent_updates_tools: [claude_code, codex, cursor_agent, opencode]
+# CLIs kept current: keys of coding_agent_updates_sources. A CLI taken off this list is removed on the next apply:
+# its version directories, current link, updater state, wrappers and account links.
+# OpenCode is off by default: its 2.x background server listens on one fixed loopback port without
+# authentication, so on a host with several accounts one account's server answers, and acts for, every other
+# account. Add opencode only on a host with a single coding account.
+coding_agent_updates_tools: [claude_code, codex, cursor_agent]
 
 # Release channel: stable | latest.
 #   claude_code   the vendor's signed apt repository of that channel

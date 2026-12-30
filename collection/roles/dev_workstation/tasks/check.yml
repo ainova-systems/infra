@@ -114,10 +114,6 @@
       key_file: /etc/apt/keyrings/nodesource.asc
       fingerprints: "{{ dev_workstation_node_key_fingerprints }}"
       source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/nodesource.asc] {{ dev_workstation_node_repo_url }} nodistro main"
-    - name: github-cli
-      key_file: /etc/apt/keyrings/githubcli-archive-keyring.gpg
-      fingerprints: "{{ dev_workstation_gh_key_fingerprints }}"
-      source: "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] {{ dev_workstation_gh_repo_url }} stable main"
   loop_control:
     label: "{{ item.name }}"
   register: dev_workstation_key_fprs
@@ -205,18 +201,44 @@
 
 - name: Read held packages and installed versions
   ansible.builtin.command:
-    argv: [dpkg-query, -W, "-f=${Package} ${Version} ${Status}\n", nodejs, gh]
+    argv: [dpkg-query, -W, "-f=${Package} ${Version} ${Status}\n", nodejs]
   register: dev_workstation_dpkg
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Assert Node.js and GitHub CLI are the pinned, held versions
+- name: Assert Node.js is the pinned, held version
   ansible.builtin.assert:
     that:
       - ('nodejs ' ~ dev_workstation_node_package_version ~ ' hold ok installed') in dev_workstation_dpkg.stdout_lines
-      - ('gh ' ~ dev_workstation_gh_version ~ ' hold ok installed') in dev_workstation_dpkg.stdout_lines
-    fail_msg: Node.js or GitHub CLI is not installed at the pinned version with an apt hold.
+    fail_msg: Node.js is not installed at the pinned version with an apt hold.
+    quiet: true
+
+- name: Read the installed GitHub CLI version
+  ansible.builtin.command:
+    argv: "{{ dev_workstation__gh_status_argv }}"
+    expand_argument_vars: false
+  register: dev_workstation_gh_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report the installed GitHub CLI version
+  ansible.builtin.debug:
+    msg: >-
+      GitHub CLI installed: {{ dev_workstation__gh_installed or 'none' }}
+      ({{ 'held' if dev_workstation_gh_status.stdout | default('') is match('^\S+ hold ') else 'not held' }}),
+      pin {{ dev_workstation_gh_version }}.
+
+- name: Assert the GitHub CLI is the pinned, held version
+  ansible.builtin.assert:
+    that:
+      - dev_workstation__gh_installed == dev_workstation_gh_version
+      - dev_workstation_gh_status.stdout is match('^\S+ hold ok installed$')
+    fail_msg: >-
+      The GitHub CLI is not the pinned, held release: installed {{ dev_workstation__gh_installed or 'none' }}
+      ({{ 'held' if dev_workstation_gh_status.stdout is match('^\S+ hold ') else 'not held' }}),
+      pin {{ dev_workstation_gh_version }}. Apply the role.
     quiet: true
 
 # --- Toolchain ------------------------------------------------------------------------------------
@@ -261,7 +283,8 @@
     fail_msg: >-
       Toolchain differs from the pins (node {{ dev_workstation_v.node.stdout | default('?') }},
       corepack {{ dev_workstation_v.corepack.stdout | default('?') }}, sdks {{ dev_workstation_sdk_versions | join(' ') }},
-      intelligence {{ dev_workstation_intelligence_current }}).
+      intelligence {{ dev_workstation_intelligence_current }},
+      gh '{{ dev_workstation_v.gh.stdout_lines | default(['?'], true) | first }}').
     quiet: true
 
 # A shared framework without the same Microsoft.NETCore.App version makes roll-forward pick a newer patch

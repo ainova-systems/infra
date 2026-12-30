@@ -1,0 +1,36 @@
+---
+# Releases up to 0.5.9 installed gh from its apt repository, which serves only its newest release. Their source and
+# version pin go before the first apt run; a file another tool wrote at the same path is left alone.
+- name: Read the GitHub CLI apt source and pin of earlier releases
+  ansible.builtin.command:
+    argv: [cat, --, "{{ item.path }}"]
+  loop: "{{ dev_workstation__gh_legacy_files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: dev_workstation_gh_legacy
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remove the GitHub CLI apt source and pin of earlier releases
+  ansible.builtin.file:
+    path: "{{ item.item.path }}"
+    state: absent
+  loop: "{{ dev_workstation_gh_legacy.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+  when: item.rc == 0 and item.stdout is match(item.item.pattern)
+
+- name: Read the package sources that name the GitHub CLI key of earlier releases
+  ansible.builtin.command:
+    argv: [grep, -rlF, --include=*.list, --include=*.sources, --, "{{ dev_workstation__gh_legacy_key }}", /etc/apt]
+  register: dev_workstation_gh_legacy_key_users
+  changed_when: false
+  failed_when: dev_workstation_gh_legacy_key_users.rc > 1
+  check_mode: false
+
+- name: Remove the GitHub CLI key of earlier releases once no package source names it
+  ansible.builtin.file:
+    path: "{{ dev_workstation__gh_legacy_key }}"
+    state: absent
+  when: dev_workstation_gh_legacy_key_users.rc == 1

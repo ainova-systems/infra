@@ -1,0 +1,52 @@
+# Managed by the portainer role; changes here are overwritten.
+name: {{ portainer_name }}
+services:
+  portainer:
+{% if portainer__refresh | bool %}
+    # Follows {{ portainer_image_tag }}: the role and the image refresh set the recorded digest.
+{% else %}
+    # Pinned: the role sets the declared digest.
+{% endif %}
+    image: "${PORTAINER_IMAGE:?set by the role or its update script}"
+    container_name: {{ portainer_name }}
+    restart: unless-stopped
+{% if portainer_extra_args | length > 0 %}
+    command: {{ portainer_extra_args | map('string') | map('replace', '$', '$$') | list | to_json }}
+{% endif %}
+    ports:
+      - "{{ portainer_publish_address }}:{{ portainer_publish_port }}:{{ portainer__container_port }}"
+    volumes:
+      - "{{ portainer_docker_socket }}:/var/run/docker.sock"
+      - "portainer-data:{{ portainer__data_path }}"
+{% if portainer_networks | length > 0 %}
+    networks:
+      - default
+{% for network in portainer_networks %}
+      - {{ network }}
+{% endfor %}
+{% endif %}
+    labels:
+      infra.managed-by: portainer
+{% if portainer__refresh | bool %}
+      infra.image-tag: "{{ portainer_image_tag }}"
+{% endif %}
+{% if not (portainer__identity_render | default(false)) %}
+      infra.identity: "{{ portainer__identity }}"
+{% endif %}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ portainer_log_max_size }}"
+        max-file: "{{ portainer_log_max_file }}"
+volumes:
+  portainer-data:
+    name: {{ portainer_volume }}
+    external: true
+{% if portainer_networks | length > 0 %}
+networks:
+{% for network in portainer_networks %}
+  {{ network }}:
+    name: {{ network }}
+    external: true
+{% endfor %}
+{% endif %}

@@ -1,0 +1,113 @@
+---
+# Apply: Portainer as the role's Compose container on the declared image, address, port, volume and networks.
+# Idempotent; every version change goes through the update script, behind a copy of the data.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the container, volume and networks
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Guard ownership and networks
+  ansible.builtin.include_tasks: guard.yml
+
+# A pinned host keeps no refresh timer and no refresh state.
+- name: Leave the image refresh
+  ansible.builtin.include_tasks: refresh_leave.yml
+  when: not (portainer__refresh | bool)
+
+- name: Create the root-owned directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ portainer_base_dir }}"
+    - "{{ portainer_backup_dir }}"
+
+- name: Create the directory of the update script
+  ansible.builtin.file:
+    path: "{{ portainer__command | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the update script
+  ansible.builtin.copy:
+    src: portainer-update.sh
+    dest: "{{ portainer__command }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Take the recorded digest
+  ansible.builtin.include_tasks: refresh_digest.yml
+  when: portainer__refresh | bool
+
+- name: Read the declared image locally
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", --, "{{ portainer__image_ref }}"]
+  register: portainer__image_local
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pull the declared image
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ portainer__image_ref }}"]
+  changed_when: true
+  when: portainer__image_local.rc != 0
+
+- name: Report the data volume to create
+  ansible.builtin.debug:
+    msg: would create the data volume {{ portainer_volume }}
+  when:
+    - ansible_check_mode
+    - not portainer__volume_exists
+
+- name: Create the data volume
+  ansible.builtin.command:
+    argv: [docker, volume, create, --label, infra.managed-by=portainer, --, "{{ portainer_volume }}"]
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - not portainer__volume_exists
+
+- name: Write the definition
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ portainer__definition }}"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: docker compose --file %s config --quiet
+  environment: "{{ {portainer__image_env: portainer__image_ref} }}"
+
+- name: Report the container change
+  ansible.builtin.debug:
+    msg: >-
+      would {{ 'replace the foreign container ' ~ portainer_name ~ ' after copying ' ~ portainer_volume
+               if portainer__foreign else ('start ' ~ portainer_name if not portainer__container_exists
+               else 'move ' ~ portainer_name ~ ' to the declared definition') }} on {{ portainer__image_ref }}
+      and wait for {{ portainer__status_url }}
+  when:
+    - ansible_check_mode
+    - not portainer__current | bool
+
+# Every change of the container, its first start included, copies the data first and goes back on failure.
+- name: Switch the container to the declared definition and image
+  ansible.builtin.command:
+    argv: "{{ [portainer__command] + portainer__script_args + ['switch', portainer__image_ref] }}"
+  register: portainer__switch
+  changed_when: true
+  failed_when: portainer__switch.rc != 0
+  when:
+    - not ansible_check_mode
+    - not portainer__current | bool
+
+- name: Schedule the image refresh
+  ansible.builtin.include_tasks: refresh_timer.yml
+  when: portainer__refresh | bool

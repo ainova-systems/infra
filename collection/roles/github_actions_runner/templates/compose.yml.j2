@@ -3,7 +3,12 @@
 name: {{ github_actions_runner__name }}
 services:
   runner:
+{% if github_actions_runner__refresh | bool %}
+    # Follows {{ github_actions_runner__image_tag }}: the role and the image refresh set the recorded digest.
+    image: "${GITHUB_ACTIONS_RUNNER_IMAGE:?set to the recorded digest by the role or the image refresh}"
+{% else %}
     image: "{{ github_actions_runner__image }}"
+{% endif %}
     container_name: {{ github_actions_runner__name }}
     restart: unless-stopped
     init: true
@@ -27,6 +32,9 @@ services:
     labels:
       infra.managed-by: github_actions_runner
       infra.runner: {{ github_actions_runner__name }}
+{% if github_actions_runner__refresh | bool %}
+      infra.image-tag: "{{ github_actions_runner__image_tag }}"
+{% endif %}
 {% if not (github_actions_runner__identity_render | default(false)) %}
       infra.identity: "{{ github_actions_runner__identity }}"
 {% endif %}

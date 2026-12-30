@@ -1,0 +1,11 @@
+# Managed by the portainer role; changes here are overwritten.
+# Fires only inside the refresh window; a missed firing is not caught up outside it (no Persistent=).
+[Unit]
+Description=Image refresh window of Portainer {{ portainer_name }}
+
+[Timer]
+OnCalendar={{ portainer_refresh_window }}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

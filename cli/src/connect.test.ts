@@ -3,16 +3,70 @@ import { spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { test } from 'node:test';
+import { codingAccountsOf } from './accounts.ts';
 import { browserRefusal, connect, posixQuote, processes, remoteCommand, remoteScript, resolveReach, sshConfigBlock } from './connect.ts';
 import { loadProject } from './manifest.ts';
 import { fixtureProject, MANIFEST_TEXT, withTerminal } from './test-support.ts';
 
-const direct = { name: 'demo1', host: 'demo-dev-01', account: 'coder', direct: true, ui: [] };
-const viaAdmin = { name: 'demo2', host: 'demo-dev-01', account: 'other', direct: false, ui: [] };
+test('a coding account runs in its own login shell; another account through the admin with sudo', () => {
+  assert.equal(remoteCommand('cd ~/work && exec herdr'), "bash -lc 'cd ~/work && exec herdr'");
+  assert.equal(remoteCommand('cd ~/work && exec herdr', 'viewer'), "sudo -n -iu viewer -- bash -c 'cd ~/work && exec herdr'");
+});
 
-test('a direct target runs in the account login shell; another goes through the admin with sudo', () => {
-  assert.equal(remoteCommand(direct, 'cd ~/work && exec herdr'), "bash -lc 'cd ~/work && exec herdr'");
-  assert.equal(remoteCommand(viaAdmin, 'cd ~/work && exec herdr'), "sudo -n -iu other -- bash -c 'cd ~/work && exec herdr'");
+test('the coding accounts of a host: host_base_coding_accounts, else dev_workstation_accounts, host over group', () => {
+  const fixture = fixtureProject({
+    'ansible/group_vars/all.yml': 'host_base_admin_user: admin\ndev_workstation_accounts: [{ name: shared }]\n',
+    'ansible/host_vars/demo-staging-01.yml': 'host_base_coding_accounts: [{ name: ops }]\ndev_workstation_accounts: [{ name: dev }]\n',
+  });
+  const layered = fixtureProject({
+    'ansible/host_vars/demo-dev-01.yml': null,
+    'ansible/host_vars/demo-dev-01/main.yml': 'dev_workstation_accounts: [{ name: split }]\n',
+  });
+  try {
+    const project = loadProject(fixture.root);
+    assert.deepEqual([...codingAccountsOf(project, 'demo-dev-01')], ['coder', 'other']);
+    assert.deepEqual([...codingAccountsOf(project, 'demo-staging-01')], ['ops']);
+    assert.deepEqual([...codingAccountsOf(loadProject(layered.root), 'demo-dev-01')], ['split']);
+  } finally {
+    fixture.cleanup();
+    layered.cleanup();
+  }
+});
+
+test('a coding account logs in as itself for every action; another account through the admin', async () => {
+  const fixture = fixtureProject();
+  try {
+    const project = loadProject(fixture.root);
+    const targets = [...project.manifest.connect, { name: 'ops', host: 'demo-dev-01', account: 'viewer', ui: [] }];
+    for (const target of targets) {
+      const coding = target.account !== 'viewer';
+      for (const action of ['connect', 'shell', 'repos', 'check'] as const) {
+        const seen: string[][] = [];
+        const original = processes.ssh;
+        processes.ssh = (args) => {
+          seen.push(args);
+          const child = new EventEmitter() as ChildProcess;
+          setTimeout(() => child.emit('close', 0), 0);
+          return child;
+        };
+        try {
+          assert.equal(await connect(project, target, action, {}), 0);
+        } finally {
+          processes.ssh = original;
+        }
+        const args = seen[0]!;
+        if (coding) {
+          assert.ok(args.includes(`${target.account}@10.0.0.5`), args.join(' '));
+          assert.ok(!args.some((arg) => /sudo|admin@/.test(arg)), args.join(' '));
+        } else {
+          assert.ok(args.includes('admin@10.0.0.5'), args.join(' '));
+          assert.match(args.at(-1)!, /^sudo -n -iu viewer -- /);
+        }
+      }
+    }
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 test('remote scripts carry no $name a login shell would expand first', () => {
@@ -74,7 +128,7 @@ async function listen(port: number): Promise<Server> {
   return server;
 }
 
-/** A project whose target demo2 (through the admin) and demo3 (a host without an address) declare UIs. */
+/** A project whose target demo2 and demo3 (a host without an address) declare UIs. */
 function uiProject(port: number, statusPort = 1) {
   return fixtureProject({
     'infra.yaml': MANIFEST_TEXT.replace(
@@ -175,7 +229,7 @@ test('a UI opens the tunnel of the web action and the browser once the local por
       const args = seen.ssh[0]!;
       assert.deepEqual(args.slice(0, 6), ['-N', '-T', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`]);
       assert.ok(args.includes('StrictHostKeyChecking=yes') && args.includes('BatchMode=yes'), args.join(' '));
-      assert.deepEqual(args.slice(-1), ['admin@10.0.0.5']);
+      assert.deepEqual(args.slice(-1), ['other@10.0.0.5']);
       assert.equal(args[args.indexOf('-p') + 1], '2222');
     });
     // A tunnel that ends before it listens returns ssh's code and opens nothing.
