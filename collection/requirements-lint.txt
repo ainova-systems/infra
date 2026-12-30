@@ -1,2 +1,2 @@
 # Lint toolchain on top of requirements.txt: scripts/validate.sh and the control container.
-ansible-lint==26.11.0
+ansible-lint==26.11.1
