@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Dependabot opens one grouped pull request per ecosystem and week, so boto3 and botocore move together, and keeps the control container's base image on Python 3.12, offering only its 3.12.x tags and digests; security updates still arrive on their own.
+
 ## [0.7.2] - 2026-12-30
 
 ### Security

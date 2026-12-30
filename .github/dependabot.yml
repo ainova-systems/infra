@@ -1,15 +1,24 @@
-# Weekly version updates for every ecosystem Dependabot reads here. The collections in collection/requirements.yml
-# are pinned by commit and are not among them (decisions/0008-collections-pinned-by-commit-without-galaxy.md).
+# Weekly version updates for every ecosystem Dependabot reads here, one grouped pull request per ecosystem. The
+# collections in collection/requirements.yml are pinned by commit and are not among them
+# (decisions/0008-collections-pinned-by-commit-without-galaxy.md). Groups apply to version updates only, so a
+# security update still arrives on its own as soon as its advisory is published.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /cli
     schedule:
       interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /collection
     schedule:
       interval: weekly
+    groups:
+      # One pull request, so boto3 and botocore, which install only at matching versions, always move together.
+      pip:
+        patterns: ["*"]
     ignore:
       # ansible-core 2.21 is the newest line that runs on the control container's Python 3.12: only its patch
       # releases. update-types never holds back a security update.
@@ -19,7 +28,19 @@ updates:
     directory: /container
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
+    ignore:
+      # The base image stays on Python 3.12: the pinned toolchain is chosen for it, and CI does not build the
+      # container, so a green pull request proves nothing about a newer Python. Its 3.12.x tags and digests still
+      # update. Dependabot has no security updates for Docker.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
