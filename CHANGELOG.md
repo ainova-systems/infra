@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Dependabot opens one grouped pull request per ecosystem and week, so boto3 and botocore move together, and keeps the control container's base image on Python 3.12, offering only its 3.12.x tags and digests; security updates still arrive on their own.
+- Dependabot keeps `@types/node` on the major of the oldest Node.js the CLI supports (24), so the typecheck still rejects newer Node.js APIs.
 - The control container's base image moves to the current digest of the same `python:3.12.16-slim` tag, rebuilt upstream since 2026-11-06.
 - The Python toolchain pins boto3 and botocore 1.45.8 (the AWS SDK the backup-freshness check of `host_health` uses) and ansible-lint 26.11.1.
 

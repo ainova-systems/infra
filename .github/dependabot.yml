@@ -11,6 +11,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # The CLI supports Node.js 24 and later (cli/package.json engines): its type definitions stay on the oldest
+      # supported major, so the typecheck rejects an API Node.js 24 does not have.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: pip
     directory: /collection
     schedule:
