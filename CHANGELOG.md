@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-30
+
 ### Security
 
 - The dependency collections, their own dependencies included, install from their repositories at the full commit of each release tag with `--no-deps`, so no run, validation or control-container build asks the Galaxy catalog, and an archive replaced under the same version can no longer reach a run ([decision 0008](decisions/0008-collections-pinned-by-commit-without-galaxy.md)); a project that installs the collection without the CLI copies the new `requirements.yml` entries and adds `--no-deps`. A project locked to an earlier release still installs through Galaxy until `infra update`.
