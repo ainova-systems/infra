@@ -1,14 +1,46 @@
 ---
-# Collections the roles call. Exact versions, recorded 2026-11-06 from Galaxy.
-# A consuming project repeats these pins in its own requirements.yml next to ainova.infra.
+# Collections the roles call, with every collection they depend on, each from its source repository at the full
+# commit of its release tag (recorded 2026-12-29); a run installs them with --no-deps and never asks Galaxy.
+# The comment above each entry names the collection and its version. The last four are dependencies:
+# community.mysql (of devsec.hardening; it only redirects to ansible.mysql), ansible.mysql (of community.mysql),
+# community.crypto (of devsec.hardening) and community.library_inventory_filtering_v1 (of community.docker and
+# community.general). devsec.hardening's galaxy.yml still reads 10.6.0 at its 11.0.0 tag, so the installed
+# collection reports 10.6.0. A consuming project repeats these entries in its own requirements.yml next to
+# ainova.infra.
 collections:
-  - name: devsec.hardening
-    version: 11.0.0
-  - name: community.docker
-    version: 5.4.0
-  - name: community.general
-    version: 14.0.0
-  - name: ansible.posix
-    version: 2.2.2
-  - name: amazon.aws
-    version: 12.1.0
+  # devsec.hardening 11.0.0
+  - name: https://github.com/dev-sec/ansible-collection-hardening.git
+    type: git
+    version: c60ead8a091cc41ce6d0cf1cd40fcc95027defce
+  # community.docker 5.4.0
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 6be1a09bebd60cb5d07e4f4753b2f393e44fe0e2
+  # community.general 14.0.0
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 57ac538be39c47a5b5355f69c3a1b71231029cf4
+  # ansible.posix 2.2.2
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c
+  # amazon.aws 12.1.0
+  - name: https://github.com/ansible-collections/amazon.aws.git
+    type: git
+    version: 64ed0567575def3542f896054cf8490bc08520c0
+  # ansible.mysql 5.2.1
+  - name: https://github.com/ansible-collections/ansible.mysql.git
+    type: git
+    version: 86da141ecf82354a36515c82b624c2ab37a691b4
+  # community.mysql 5.0.2
+  - name: https://github.com/ansible-collections/community.mysql.git
+    type: git
+    version: 4cf7a3176fbd07be43459f1366e8066381df6d97
+  # community.crypto 3.6.0
+  - name: https://github.com/ansible-collections/community.crypto.git
+    type: git
+    version: 5ef61780c071f43dd84786089b25138643b10bcd
+  # community.library_inventory_filtering_v1 1.1.5
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f
