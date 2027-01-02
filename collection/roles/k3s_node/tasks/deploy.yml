@@ -3,6 +3,15 @@
 # Kubernetes service account with edit rights in the listed namespaces only. Its kubeconfig is written root-only for
 # the owner to hand to the pipeline.
 
+# Recorded before anything is created, so a run that stops half-way still leaves the name a later rename removes.
+- name: Record the account whose access is set up
+  ansible.builtin.copy:
+    content: "{{ k3s_node_deploy_user }}\n"
+    dest: "{{ k3s_node__deploy_record }}"
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Create the deployment account
   ansible.builtin.user:
     name: "{{ k3s_node_deploy_user }}"
@@ -85,14 +94,6 @@
   register: k3s_node__deploy_ca_read
   changed_when: false
   when: not ansible_check_mode
-
-- name: Record the account whose access is set up
-  ansible.builtin.copy:
-    content: "{{ k3s_node_deploy_user }}\n"
-    dest: "{{ k3s_node__deploy_record }}"
-    owner: root
-    group: root
-    mode: "0644"
 
 - name: Write the pipeline's kubeconfig
   ansible.builtin.template:
