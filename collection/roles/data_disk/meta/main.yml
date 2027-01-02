@@ -10,7 +10,6 @@ galaxy_info:
     - name: Ubuntu
       versions:
         - resolute
-        - noble
   galaxy_tags: [luks, encryption, xfs, storage]
 # Apply before the roles whose services write to the volume (k3s_node with k3s_node_data_mount, for example).
 dependencies: []

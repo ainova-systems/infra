@@ -26,6 +26,15 @@
       data_disk formats only an empty volume and opens only a LUKS header. Nothing was written.
     quiet: true
 
+- name: Assert a header is LUKS2
+  ansible.builtin.assert:
+    that:
+      - not (data_disk__header | bool) or data_disk__luks.get('segments', {}) | length > 0
+    fail_msg: >-
+      {{ data_disk_device }} holds a LUKS header that is not readable as LUKS2 (LUKS1, or damaged). data_disk opens only
+      the LUKS2 header it made. Nothing was written.
+    quiet: true
+
 - name: Assert an empty volume is formatted deliberately
   ansible.builtin.assert:
     that:

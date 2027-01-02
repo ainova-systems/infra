@@ -121,9 +121,10 @@
       {%- endfor -%}
       {{ out }}
     data_disk__failures_text: >-
-      {{ '' if data_disk__header | bool and data_disk__luks.get('segments', {}) | length > 0
-         else 'no LUKS header on ' ~ data_disk_device ~ ';' }}
-      {%- if data_disk__header | bool %}
+      {{ '' if data_disk__header | bool else 'no LUKS header on ' ~ data_disk_device ~ ';' }}
+      {{- '' if not (data_disk__header | bool) or data_disk__luks.get('segments', {}) | length > 0
+         else ' the header of ' ~ data_disk_device ~ ' is not readable as LUKS2;' }}
+      {%- if data_disk__luks.get('segments', {}) | length > 0 %}
       {{- '' if data_disk__luks.segments.values() | map(attribute='encryption') | unique | list == [data_disk__cipher]
          else ' the volume is not encrypted with ' ~ data_disk__cipher ~ ';' }}
       {{- '' if data_disk__slots.values() | map(attribute='key_size') | unique | list == [data_disk__key_bits // 8]

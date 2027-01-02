@@ -82,13 +82,16 @@
   failed_when: data_disk__fs.rc not in [0, 2]
   check_mode: false
 
-- name: Assert the file system is XFS or made now
+# XFS is made only inside a volume this run formatted. An existing header whose volume holds no file system is a
+# damaged or foreign one: never formatted over, with or without data_disk_initialize.
+- name: Assert the file system is XFS or the volume was formatted now
   ansible.builtin.assert:
     that:
-      - (data_disk__fs.stdout | trim) == 'xfs' or (data_disk__fs.rc == 2 and data_disk__initialize | bool)
+      - (data_disk__fs.stdout | trim) == 'xfs' or (data_disk__fs.rc == 2 and not (data_disk__header | bool))
     fail_msg: >-
-      {{ data_disk__mapper }} holds {{ (data_disk__fs.stdout | trim) or 'no file system' }}, not XFS. Nothing was
-      formatted.
+      {{ data_disk__mapper }} holds {{ (data_disk__fs.stdout | trim) or 'no file system' }}, not XFS, inside a header
+      made before this run. Nothing was formatted: restore the file system from a backup, or wipe the volume
+      (wipefs --all) and format it again with -e data_disk_initialize=true.
     quiet: true
 
 - name: Make the XFS file system

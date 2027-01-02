@@ -17,7 +17,7 @@ Opt-in: a host that does not list the role is unchanged. One volume per host: `/
 | The running server: anyone or anything with root, or with the rights of a service reading the mounted volume | No: the volume is open while the host runs |
 | Someone who has both the system disk (the key file) and the data disk: the whole machine, or copies of both volumes | No: the key file opens the volume |
 | Memory of a running host, a hypervisor or provider that can read the host's memory or both volumes | No |
-| Backups | No: they are separate copies and need their own encryption (the `encrypted_backup` role) |
+| Backups | No: they are separate copies and need their own encryption |
 
 The key file on the system disk trades protection of the whole machine for a boot without a person typing a
 passphrase ([decision 0010](../../../decisions/0010-data-disk-key-file-on-the-system-disk.md)).
@@ -26,7 +26,7 @@ passphrase ([decision 0010](../../../decisions/0010-data-disk-key-file-on-the-sy
 
 | Requirement | Source |
 |---|---|
-| Ubuntu 26.04 (default) or 24.04, systemd | asserted |
+| Ubuntu 26.04, systemd | asserted |
 | The volume attached, identified by model (physical) or by a `/dev/disk/by-id/` path (cloud) | asserted before anything reads or writes it |
 | `cryptsetup`, `xfsprogs`, and `smartmontools` with `data_disk_smartd` | installed by the role |
 | `become: true`, gathered facts | the calling play |
@@ -71,7 +71,7 @@ data_disk_smartd: true
 |---|---|
 | Identity | The path must resolve; a physical disk's model must start with `data_disk_model`, a cloud volume's path must be under `/dev/disk/by-id/`. Otherwise the run stops before reading the volume |
 | Content | A LUKS header is opened. An empty volume (no signature, no partition, zeros in its first MiB) is formatted only with `data_disk_initialize`. Anything else (a file system, a partition table, unknown data) stops the run with nothing written |
-| Format | A new 64-byte key file from `/dev/urandom`, born root-only 0400 and never overwritten; `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --pbkdf argon2id`; XFS labelled `<name>` inside |
+| Format | A new 64-byte key file from `/dev/urandom`, born root-only 0400 and never overwritten; `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --pbkdf argon2id`; XFS labelled `<name>` inside, in the same run only: a header made earlier whose volume holds no XFS stops the run. A LUKS1 or unreadable header stops it too |
 | Key file | A header whose key file is missing stops the run: no new key is made ([Lost key file](#lost-key-file)). A key file that does not open the header stops it too |
 | Boot | `/etc/crypttab`: `<name> UUID=<uuid> <key file> luks,nofail`; `/etc/fstab`: the mapper on the mount with the options. The host boots without the volume; units listed in `data_disk_services` do not start until it is mounted |
 | Quotas | `/etc/projects` and `/etc/projid` from the list; each directory private to its owner (0700), in its project, with its hard limit. A limit changes online |
