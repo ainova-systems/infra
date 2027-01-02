@@ -1,0 +1,59 @@
+---
+# Remove the deployment access of an account that is no longer declared, or was renamed: its login, keys and
+# kubeconfig, its service account and token, and its bindings. The namespaces and their workloads stay. Nothing to do
+# when the recorded account is the declared one, or none is recorded.
+
+- name: Read the account whose access was set up
+  ansible.builtin.command:
+    argv: [cat, --, "{{ k3s_node__deploy_record }}"]
+  register: k3s_node__deploy_previous
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remove the access of the previous account
+  when:
+    - k3s_node__deploy_previous.rc == 0
+    - (k3s_node__deploy_previous.stdout | trim) | length > 0
+    - (k3s_node__deploy_previous.stdout | trim) != k3s_node_deploy_user
+  vars:
+    k3s_node__gone: "{{ k3s_node__deploy_previous.stdout | trim }}"
+  block:
+    - name: Report the access to remove
+      ansible.builtin.debug:
+        msg: would remove the deployment access of {{ k3s_node__gone }}
+      when: ansible_check_mode
+
+    - name: Remove the previous account's bindings
+      ansible.builtin.command:
+        argv: >-
+          {{ k3s_node__kubectl + ['delete', 'rolebindings', '--all-namespaces', '--ignore-not-found',
+             '--field-selector', 'metadata.name=' ~ k3s_node__gone ~ '-deploy', '--selector', k3s_node__deploy_label] }}
+      register: k3s_node__gone_bindings
+      changed_when: k3s_node__gone_bindings.stdout | length > 0
+      when: not ansible_check_mode
+
+    - name: Remove the previous account's service account and token
+      ansible.builtin.command:
+        argv: >-
+          {{ k3s_node__kubectl + ['delete', '--namespace', k3s_node__deploy_namespace, '--ignore-not-found',
+             'secret/' ~ k3s_node__gone ~ '-token', 'serviceaccount/' ~ k3s_node__gone] }}
+      register: k3s_node__gone_identity
+      changed_when: k3s_node__gone_identity.stdout | length > 0
+      when: not ansible_check_mode
+
+    - name: Remove the previous account's kubeconfig
+      ansible.builtin.file:
+        path: /etc/rancher/k3s/deploy-{{ k3s_node__gone }}.yaml
+        state: absent
+
+    - name: Remove the previous account
+      ansible.builtin.user:
+        name: "{{ k3s_node__gone }}"
+        state: absent
+        remove: true
+
+    - name: Remove the record of the previous account
+      ansible.builtin.file:
+        path: "{{ k3s_node__deploy_record }}"
+        state: absent

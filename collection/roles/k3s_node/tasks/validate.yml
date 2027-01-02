@@ -59,11 +59,12 @@
       - k3s_node_deploy_namespaces | unique | length == k3s_node_deploy_namespaces | length
       - k3s_node_deploy_namespaces | intersect(['kube-system', 'kube-public', 'kube-node-lease', 'default', k3s_node__deploy_namespace]) | length == 0
       - k3s_node_deploy_user != '' or (k3s_node_deploy_keys | length == 0 and k3s_node_deploy_namespaces | length == 0)
+      - k3s_node_deploy_pod_security in ['baseline', 'restricted']
     fail_msg: >-
       k3s_node_deploy_user is a lowercase account name ([a-z0-9-], not root) or empty; k3s_node_deploy_keys public
       keys "<type> <base64>" without options or comment; k3s_node_deploy_namespaces distinct namespace names, none of
       kube-system, kube-public, kube-node-lease, default or {{ k3s_node__deploy_namespace }}; keys and namespaces only
-      with a user.
+      with a user; k3s_node_deploy_pod_security baseline or restricted.
     quiet: true
 
 - name: Assert the image refresh

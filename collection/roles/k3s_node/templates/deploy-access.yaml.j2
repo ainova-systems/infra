@@ -1,4 +1,5 @@
-# The pipeline's Kubernetes identity: a service account with a token, edit rights only in the listed namespaces.
+# The pipeline's Kubernetes identity: a service account with a token, edit rights only in the listed namespaces,
+# which enforce a Pod Security level that keeps its pods off the host.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -30,6 +31,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ ns }}
+  labels:
+    pod-security.kubernetes.io/enforce: {{ k3s_node_deploy_pod_security }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -148,6 +148,9 @@
     quiet: true
   when: not ansible_check_mode
 
+- name: Remove the deployment access of a dropped or renamed account
+  ansible.builtin.include_tasks: deploy_leave.yml
+
 - name: Set up the deployment access
   ansible.builtin.include_tasks: deploy.yml
   when: k3s_node__deploy | bool

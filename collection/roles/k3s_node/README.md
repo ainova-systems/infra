@@ -48,6 +48,7 @@ Multi-node clusters, agents and the embedded etcd are out of scope.
 | `k3s_node_deploy_user` | `""` | Pipeline account ([Deployment access](#deployment-access)); empty: none |
 | `k3s_node_deploy_keys` | `[]` | Public keys of the pipeline, `<type> <base64>` |
 | `k3s_node_deploy_namespaces` | `[]` | Namespaces the pipeline deploys to; created when missing |
+| `k3s_node_deploy_pod_security` | `baseline` | Pod Security level those namespaces enforce: `baseline` or `restricted` |
 | `k3s_node_refresh` | `[]` | Deployments that follow their tag ([Image refresh](#image-refresh)) |
 | `k3s_node_refresh_window` | `""` | Refresh window, a systemd calendar expression (`OnCalendar=`); required with the list |
 | `k3s_node_refresh_ready_timeout` | `600` | Seconds a new version has to become ready before the previous digest comes back (>= 30) |
@@ -119,9 +120,10 @@ With `k3s_node_deploy_user`, a pipeline deploys without root:
 |---|---|
 | Account | A system account with no shell (`/usr/sbin/nologin`) and a locked password, home `/var/lib/<account>` |
 | Keys | `/var/lib/<account>/.ssh/authorized_keys`, owned by root: each key `restrict,port-forwarding,permitopen="127.0.0.1:6443"`: no shell, no agent, one forward to the API on loopback |
-| Identity | Service account `<account>` in namespace `k3s-node-deploy`, with a token; a RoleBinding to the `edit` ClusterRole in each listed namespace. It cannot read or change anything outside them, nor change RBAC |
+| Identity | Service account `<account>` in namespace `k3s-node-deploy`, with a token; a RoleBinding to the `edit` ClusterRole in each listed namespace. Inside them it creates and changes workloads and reads their secrets; outside them it reads and changes nothing, and it cannot change RBAC |
+| Pod Security | Each listed namespace enforces `k3s_node_deploy_pod_security` (label `pod-security.kubernetes.io/enforce`): with `baseline`, a privileged pod, a pod in a host namespace or with a `hostPath` volume is refused, so the pipeline's pods cannot reach root on the node |
 | Kubeconfig | `/etc/rancher/k3s/deploy-<account>.yaml` (root, 0600), server `https://127.0.0.1:6443`. Copy it once into the pipeline's secret store |
-| Removal | A namespace dropped from the list loses its RoleBinding; the namespace and its workloads stay. An empty key list shuts the account out |
+| Removal | A namespace dropped from the list loses its RoleBinding; the namespace and its workloads stay. An empty key list shuts the account out. An account dropped or renamed (recorded in `/etc/k3s-node/deploy-user`) loses its login, keys, kubeconfig, service account, token and bindings on the next apply |
 
 The pipeline runs `ssh -N -L 6443:127.0.0.1:6443 <account>@<host>` and then `kubectl --kubeconfig <file> apply ...`.
 
@@ -158,7 +160,8 @@ and the port guard file and unit equal the role's; k3s and the guard enabled and
 node, ready; the secrets encryption enabled; the kubeconfig root-only; with a data mount, the data directory on it.
 With a pipeline account: the account without a shell, its keys equal the role's, its kubeconfig root-only, `sshd -T`
 letting it log in and forward, and `kubectl auth can-i` answering yes to creating Deployments in each listed
-namespace and no in `kube-system`, to reading its secrets and to creating RoleBindings. With a refresh list: script,
+namespace and no in `kube-system`, to reading its secrets and to creating RoleBindings, and each listed namespace
+enforcing the declared Pod Security level. The access of a dropped or renamed account must be gone. With a refresh list: script,
 list and units equal the role's, the timer enabled and active, every listed Deployment present, no failed way back,
 and the last successful run recent. Without one, no refresh leftovers.
 

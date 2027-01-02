@@ -136,6 +136,24 @@
          + ['create deployments kube-system no', 'get secrets kube-system no', 'create rolebindings '
             ~ (k3s_node_deploy_namespaces | first | default('default')) ~ ' no'] }}
 
+- name: Read the Pod Security level of the deploy namespaces
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['get', 'namespace', item, '--output', 'jsonpath={.metadata.labels}'] }}
+  loop: "{{ k3s_node_deploy_namespaces if k3s_node__binary_present | bool else [] }}"
+  register: k3s_node__deploy_pss
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the deployment access leftovers
+  ansible.builtin.command:
+    argv: [cat, --, "{{ k3s_node__deploy_record }}"]
+  register: k3s_node__deploy_recorded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Read the refresh script, list and units
   ansible.builtin.command:
     argv: [cat, --, "{{ item }}"]
@@ -279,7 +297,16 @@
        the pipeline identity answers {{ r.stdout | default('') | trim or 'nothing' }} to
        {{ r.item.split(' ')[0:3] | join(' ') }}, expected {{ r.item.split(' ')[3] }};
       {%- endfor %}
+      {%- for r in k3s_node__deploy_pss.results | default([]) %}
+      {%-   set level = ((r.stdout | default('') | trim or '{}') | from_json).get('pod-security.kubernetes.io/enforce', '')
+                        if r.rc | default(1) == 0 else '' %}
+      {%-   if level != k3s_node_deploy_pod_security %}
+       namespace {{ r.item }} does not enforce Pod Security {{ k3s_node_deploy_pod_security }} ({{ level or 'no level' }});
+      {%-   endif %}
+      {%- endfor %}
       {%- endif %}
+      {{- '' if (k3s_node__deploy_recorded.stdout | default('') | trim) == k3s_node_deploy_user
+         else ' the deployment access of ' ~ (k3s_node__deploy_recorded.stdout | default('') | trim) ~ ' remains; apply removes it;' }}
       {%- if k3s_node__refresh | bool %}
       {{- '' if k3s_node__refresh_files.results | selectattr('rc', 'equalto', 0) | list | length == 4
                 and k3s_node__refresh_files.results | map(attribute='stdout') | map('trim') | list == k3s_node__refresh_expected

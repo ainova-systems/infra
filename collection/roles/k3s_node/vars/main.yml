@@ -55,6 +55,8 @@ k3s_node__minor_jump: >-
 k3s_node__deploy: "{{ k3s_node_deploy_user | length > 0 }}"
 k3s_node__deploy_namespace: k3s-node-deploy
 k3s_node__deploy_kubeconfig: "/etc/rancher/k3s/deploy-{{ k3s_node_deploy_user }}.yaml"
+# The account whose access is set up, so a dropped or renamed one is removed.
+k3s_node__deploy_record: /etc/k3s-node/deploy-user
 k3s_node__deploy_label: app.kubernetes.io/managed-by=k3s_node
 # authorized_keys of the account: no shell, no agent, only a forward to the API on loopback.
 k3s_node__deploy_key_options: 'restrict,port-forwarding,permitopen="127.0.0.1:6443"'

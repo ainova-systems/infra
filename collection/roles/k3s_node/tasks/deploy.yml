@@ -86,6 +86,14 @@
   changed_when: false
   when: not ansible_check_mode
 
+- name: Record the account whose access is set up
+  ansible.builtin.copy:
+    content: "{{ k3s_node_deploy_user }}\n"
+    dest: "{{ k3s_node__deploy_record }}"
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Write the pipeline's kubeconfig
   ansible.builtin.template:
     src: deploy.kubeconfig.j2

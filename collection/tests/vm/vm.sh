@@ -25,6 +25,11 @@ shift
 name="${1:-}"
 [ $# -eq 0 ] || shift
 vm="$VM_DIR/$name"
+# A name is one path component: destroy removes $VM_DIR/<name>, never $VM_DIR itself or anything beside it.
+if [ "$cmd" != fetch ] && [[ ! "$name" =~ ^[a-z][a-z0-9-]{0,30}$ ]]; then
+  echo "name the VM with [a-z][a-z0-9-]* (got '$name')" >&2
+  exit 2
+fi
 
 sshvm() {
   ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 \
