@@ -1,0 +1,80 @@
+---
+# Apply: the declared volume opened from its key file at boot and mounted, quotas and drop-ins in place. Idempotent.
+# Nothing touches the volume before its identity is asserted; only an empty volume is formatted, and only with
+# data_disk_initialize; a header whose key file is gone stops the run.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Install the disk tools
+  ansible.builtin.apt:
+    name: "{{ ['cryptsetup', 'xfsprogs'] + (['smartmontools'] if data_disk_smartd else []) }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Probe the volume
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Assert the volume holds this role's header or nothing
+  ansible.builtin.assert:
+    that:
+      - data_disk__header | bool or data_disk__blank | bool
+    fail_msg: >-
+      {{ data_disk_device }} holds {{ data_disk__blkid.stdout_lines | select('match', '^(TYPE|PTTYPE|USAGE)=') | join(' ')
+      or ('partitions' if data_disk__lsblk.stdout_lines | length > 1 else 'data in its first MiB') }}.
+      data_disk formats only an empty volume and opens only a LUKS header. Nothing was written.
+    quiet: true
+
+- name: Assert an empty volume is formatted deliberately
+  ansible.builtin.assert:
+    that:
+      - data_disk__header | bool or data_disk__initialize | bool
+    fail_msg: >-
+      {{ data_disk_device }} is empty. Format it once with -e data_disk_initialize=true; it gets a new key file, and the
+      owner then adds the recovery passphrase (README "Recovery passphrase"). Nothing was written.
+    quiet: true
+
+- name: Assert a header still has its key file
+  ansible.builtin.assert:
+    that:
+      - not (data_disk__header | bool) or data_disk__keyfile_stat.stat.exists
+    fail_msg: >-
+      {{ data_disk_device }} has a LUKS header but {{ data_disk__keyfile }} is missing (a rebuilt system disk?). No new
+      key is made: restore the key file with the recovery passphrase (README "Lost key file"), then apply again.
+    quiet: true
+
+- name: Report the format
+  ansible.builtin.debug:
+    msg: >-
+      would format {{ data_disk_device }} as LUKS2 ({{ data_disk__cipher }}, {{ data_disk__key_bits }}-bit key,
+      {{ data_disk__pbkdf }}) and XFS, with a new key file {{ data_disk__keyfile }}, and mount it on {{ data_disk_mount }}
+  when:
+    - ansible_check_mode
+    - not (data_disk__header | bool)
+
+- name: Open and mount the volume
+  ansible.builtin.include_tasks: open.yml
+  when: not (ansible_check_mode and not (data_disk__header | bool))
+
+- name: Write the drop-ins of the services on the volume
+  ansible.builtin.include_tasks: services.yml
+
+- name: Configure smartd for the disk
+  ansible.builtin.template:
+    src: smartd.conf.j2
+    dest: /etc/smartd.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart smartd
+  when: data_disk_smartd
+
+- name: Run smartd
+  ansible.builtin.systemd_service:
+    name: smartmontools.service
+    enabled: true
+    state: started
+  when:
+    - data_disk_smartd
+    - not ansible_check_mode

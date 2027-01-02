@@ -30,6 +30,9 @@
     - name: Import k3s_node
       ansible.builtin.import_role:
         name: ainova.infra.k3s_node
+    - name: Import data_disk
+      ansible.builtin.import_role:
+        name: ainova.infra.data_disk
     - name: Import dev_workstation
       ansible.builtin.import_role:
         name: ainova.infra.dev_workstation
@@ -93,6 +96,10 @@
     - name: Check k3s_node
       ansible.builtin.import_role:
         name: ainova.infra.k3s_node
+        tasks_from: check
+    - name: Check data_disk
+      ansible.builtin.import_role:
+        name: ainova.infra.data_disk
         tasks_from: check
     - name: Check dev_workstation
       ansible.builtin.import_role:

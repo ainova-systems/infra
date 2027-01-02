@@ -1,0 +1,172 @@
+---
+# Included from main.yml once the volume is known to be empty (and formatting was asked for) or to hold a header
+# with its key file.
+
+- name: Create the key file directory
+  ansible.builtin.file:
+    path: "{{ data_disk_keyfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Only for an empty volume: a header keeps the key file it was made with. The file is born root-only (umask), and an
+# existing one is never overwritten (noclobber).
+- name: Make the key file
+  ansible.builtin.command:
+    argv: [bash, -c, 'set -o noclobber; umask 0277; head -c 64 /dev/urandom > "$1"', bash, "{{ data_disk__keyfile }}"]
+    creates: "{{ data_disk__keyfile }}"
+    expand_argument_vars: false
+  when: not (data_disk__header | bool)
+
+- name: Keep the key file root-only
+  ansible.builtin.file:
+    path: "{{ data_disk__keyfile }}"
+    owner: root
+    group: root
+    mode: "0400"
+
+- name: Format the volume as LUKS2
+  ansible.builtin.command:
+    argv: "{{ data_disk__format_argv }}"
+  changed_when: true
+  when: not (data_disk__header | bool)
+
+- name: Read the LUKS UUID
+  ansible.builtin.command:
+    argv: [cryptsetup, luksUUID, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__luks_uuid
+  changed_when: false
+  check_mode: false
+
+- name: Read whether the key file opens the header
+  ansible.builtin.command:
+    argv: [cryptsetup, open, --test-passphrase, --key-file, "{{ data_disk__keyfile }}", "{{ data_disk__dev.stdout }}"]
+  register: data_disk__key_opens
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Assert the key file opens the header
+  ansible.builtin.assert:
+    that:
+      - data_disk__key_opens.rc == 0
+    fail_msg: >-
+      {{ data_disk__keyfile }} does not open the header of {{ data_disk_device }}: it belongs to another volume, or was
+      replaced. Nothing was changed. Restore the right key file with the recovery passphrase (README "Lost key file").
+    quiet: true
+
+- name: Open the volume at boot
+  ansible.builtin.lineinfile:
+    path: /etc/crypttab
+    regexp: '^{{ data_disk_name }}\s'
+    line: "{{ data_disk__crypttab_line }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  register: data_disk__crypttab
+
+# A changed crypttab regenerates its units before the open.
+- name: Open the volume now
+  ansible.builtin.systemd_service:
+    name: systemd-cryptsetup@{{ data_disk_name }}.service
+    daemon_reload: "{{ data_disk__crypttab is changed }}"
+    state: started
+
+- name: Read the file system inside
+  ansible.builtin.command:
+    argv: [blkid, --probe, --output, value, --match-tag, TYPE, --, "{{ data_disk__mapper }}"]
+  register: data_disk__fs
+  changed_when: false
+  failed_when: data_disk__fs.rc not in [0, 2]
+  check_mode: false
+
+- name: Assert the file system is XFS or made now
+  ansible.builtin.assert:
+    that:
+      - (data_disk__fs.stdout | trim) == 'xfs' or (data_disk__fs.rc == 2 and data_disk__initialize | bool)
+    fail_msg: >-
+      {{ data_disk__mapper }} holds {{ (data_disk__fs.stdout | trim) or 'no file system' }}, not XFS. Nothing was
+      formatted.
+    quiet: true
+
+- name: Make the XFS file system
+  ansible.builtin.command:
+    argv: [mkfs.xfs, -L, "{{ data_disk_name }}", "{{ data_disk__mapper }}"]
+  changed_when: true
+  when: data_disk__fs.rc == 2
+
+- name: Mount the volume
+  ansible.posix.mount:
+    path: "{{ data_disk_mount }}"
+    src: "{{ data_disk__mapper }}"
+    fstype: xfs
+    opts: "{{ data_disk__options }}"
+    state: mounted
+
+- name: Keep the mount point root-owned
+  ansible.builtin.file:
+    path: "{{ data_disk_mount }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Declare the quota projects
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [projects, projid]
+
+- name: Create the project directories
+  ansible.builtin.file:
+    path: "{{ data_disk_mount }}/{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0700"
+  loop: "{{ data_disk_projects }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Read the project IDs
+  ansible.builtin.command:
+    argv: [xfs_io, -r, -c, lsproj, "{{ data_disk_mount }}/{{ item.path }}"]
+  loop: "{{ data_disk_projects }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: data_disk__lsproj
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# lsproj prints "projid = <id>"; a directory outside its project is set up again, files included.
+- name: Assign the project IDs
+  ansible.builtin.command:
+    argv: [xfs_quota, -x, -c, "project -s {{ item.item.name }}", "{{ data_disk_mount }}"]
+  loop: "{{ data_disk__lsproj.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: (item.stdout | default('') | regex_replace('^.*=', '') | trim) != (item.item.id | string)
+  changed_when: true
+
+- name: Read the project limits
+  ansible.builtin.command:
+    argv: [xfs_quota, -x, -c, report -p -b -N, "{{ data_disk_mount }}"]
+  register: data_disk__report
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Set the project limits
+  ansible.builtin.command:
+    argv: [xfs_quota, -x, -c, "limit -p bhard={{ (item.limit | human_to_bytes) // 1024 }}k {{ item.name }}", "{{ data_disk_mount }}"]
+  loop: "{{ data_disk_projects }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.limit }}"
+  when: (data_disk__limits[item.name] | default('0') | int) != ((item.limit | human_to_bytes) // 1024)
+  changed_when: true

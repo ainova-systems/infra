@@ -1,0 +1,4 @@
+# Managed by the data_disk role; changes here are overwritten.
+{% for p in data_disk_projects %}
+{{ p.name }}:{{ p.id }}
+{% endfor %}

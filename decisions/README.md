@@ -13,3 +13,4 @@ Numbered records of the choices this repository rests on. A record is never dele
 | [0007](0007-one-login-route-for-coding-accounts.md) | One login route for coding accounts: their own SSH login, keys only root changes | accepted |
 | [0008](0008-collections-pinned-by-commit-without-galaxy.md) | Dependency collections pinned by commit, without Galaxy | accepted |
 | [0009](0009-k3s-ports-closed-by-an-own-nftables-table.md) | k3s ports closed by the role's own nftables table | accepted |
+| [0010](0010-data-disk-key-file-on-the-system-disk.md) | Data disk opened by a key file on the system disk | accepted |

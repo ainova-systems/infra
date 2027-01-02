@@ -1,0 +1,78 @@
+---
+# Read-only probe shared by apply and check: the volume, its model, what it holds, and its LUKS header.
+
+- name: Resolve the volume
+  ansible.builtin.command:
+    argv: [readlink, --canonicalize-existing, --, "{{ data_disk_device }}"]
+  register: data_disk__dev
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the model of the volume
+  ansible.builtin.slurp:
+    src: /sys/class/block/{{ data_disk__dev.stdout | basename }}/device/model
+  register: data_disk__model
+  failed_when: false
+  when:
+    - data_disk__resolved | bool
+    - data_disk__physical | bool
+
+- name: Assert the volume is the declared one
+  ansible.builtin.assert:
+    that:
+      - data_disk__identity_ok | bool
+    fail_msg: >-
+      {{ data_disk_device }} {{ 'does not exist' if not data_disk__resolved
+         else ('is a ' ~ (data_disk__model_read or 'device without a model') ~ ', not a ' ~ data_disk_model) }}.
+      Nothing was read or written.
+    quiet: true
+
+- name: Read the signatures on the volume
+  ansible.builtin.command:
+    argv: [blkid, --probe, --output, export, --, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__blkid
+  changed_when: false
+  # 2: no signature found.
+  failed_when: data_disk__blkid.rc not in [0, 2]
+  check_mode: false
+
+- name: Read what the volume holds
+  ansible.builtin.command:
+    argv: [lsblk, --noheadings, --raw, --output, NAME, --, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__lsblk
+  changed_when: false
+  check_mode: false
+
+- name: Read whether the start of the volume is zeros
+  ansible.builtin.command:
+    argv: [cmp, --quiet, --bytes=1048576, --, "{{ data_disk__dev.stdout }}", /dev/zero]
+  register: data_disk__zeros
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: data_disk__blkid.rc == 2
+
+- name: Read the LUKS header
+  ansible.builtin.command:
+    argv: [cryptsetup, luksDump, --dump-json-metadata, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__dump
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: data_disk__header | bool
+
+- name: Read the LUKS UUID
+  ansible.builtin.command:
+    argv: [cryptsetup, luksUUID, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__luks_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: data_disk__header | bool
+
+- name: Read the key file
+  ansible.builtin.stat:
+    path: "{{ data_disk__keyfile }}"
+    get_checksum: false
+  register: data_disk__keyfile_stat
