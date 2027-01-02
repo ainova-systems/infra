@@ -1,0 +1,53 @@
+---
+# The image refresh: the script, the list of Deployments, and root-owned timer units.
+
+- name: Create the directory of the refresh script
+  ansible.builtin.file:
+    path: "{{ k3s_node__refresh_command | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the refresh script
+  ansible.builtin.copy:
+    src: k3s-node-refresh.sh
+    dest: "{{ k3s_node__refresh_command }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the refresh state directory
+  ansible.builtin.file:
+    path: "{{ k3s_node_refresh_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the list of refreshed Deployments
+  ansible.builtin.template:
+    src: refresh.list.j2
+    dest: "{{ k3s_node__refresh_list }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Write the refresh units
+  ansible.builtin.template:
+    src: refresh.{{ item }}.j2
+    dest: "{{ k3s_node__refresh_unit_dir }}/{{ k3s_node__refresh_unit }}.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: k3s_node__refresh_units
+
+# A changed window takes effect when the timer restarts; restarting a timer never runs its service.
+- name: Run the refresh timer
+  ansible.builtin.systemd_service:
+    name: "{{ k3s_node__refresh_unit }}.timer"
+    daemon_reload: "{{ k3s_node__refresh_units is changed }}"
+    enabled: true
+    state: "{{ 'restarted' if k3s_node__refresh_units is changed else 'started' }}"
+  when: not ansible_check_mode

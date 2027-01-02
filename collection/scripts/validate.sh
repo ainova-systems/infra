@@ -3,6 +3,7 @@
 # - every role has README.md, defaults/main.yml, tasks/main.yml, tasks/check.yml and meta/main.yml.
 # - tests/all-roles.yml imports every role twice (apply and check) and names no role that is absent.
 # - every conditional (that, when, failed_when, changed_when, until) is a string.
+# - the role scripts' own tests (tests/*.test.sh) pass.
 # - no `latest` versions or image tags and no Ansible Vault payloads in tracked content.
 # - requirements.yml installs from the collections' repositories, tests/all-roles.yml passes `ansible-playbook --syntax-check`,
 #   tests/local-probes.yml runs the check probes on the control node, tests/check-mode-probes.yml runs
@@ -56,6 +57,11 @@ fi
 # shellcheck disable=SC2046 # word splitting of the file list is intended
 python3 scripts/check-conditionals.py $(find roles tests -name '*.yml' -not -path 'tests/roles/*' | sort) ||
     fail "a conditional is not a string (quote it or use a folded scalar)"
+
+# Role scripts with their own tests: plain bash against stubs.
+for test in tests/*.test.sh; do
+    bash "$test" >/dev/null || fail "$test failed (run it for the details)"
+done
 
 if [ "$errors" -gt 0 ]; then
     echo "$errors structural failure(s); skipping Ansible checks" >&2

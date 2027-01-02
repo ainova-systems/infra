@@ -33,6 +33,9 @@ address, organization, service, provider or topology stays in the project.
 - A string escape (`'\n'`, `'\t'`) is decoded inside a `{% %}` statement but stays literal in a bare `{{ }}`
   expression or a condition on ansible-core 2.21: build such a character in a statement, never inline.
 - A `command` whose `argv` carries shell text (`$1`, `$name`) sets `expand_argument_vars: false`.
+- A script a role installs has its own test under `collection/tests/*.test.sh`, run by `validate.sh` against stubs.
+- A role is proven on a clean Ubuntu 26.04 VM (`collection/tests/vm/vm.sh`): apply, a second apply with nothing
+  changed, a reboot, `check`. Destroy the VM when done.
 
 ## The CLI (`cli/`)
 

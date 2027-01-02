@@ -1,0 +1,100 @@
+---
+# The pipeline account: a login without a shell whose keys may only forward a port to the API on loopback, and a
+# Kubernetes service account with edit rights in the listed namespaces only. Its kubeconfig is written root-only for
+# the owner to hand to the pipeline.
+
+- name: Create the deployment account
+  ansible.builtin.user:
+    name: "{{ k3s_node_deploy_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: true
+    home: /var/lib/{{ k3s_node_deploy_user }}
+    password: "!"
+    password_lock: true
+
+# Root owns the key file and its directory: the account cannot widen what its keys allow.
+- name: Create the account's SSH directory
+  ansible.builtin.file:
+    path: /var/lib/{{ k3s_node_deploy_user }}/.ssh
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the account's keys
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: /var/lib/{{ k3s_node_deploy_user }}/.ssh/authorized_keys
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Render the service account and its bindings
+  ansible.builtin.set_fact:
+    k3s_node__deploy_objects: "{{ lookup('ansible.builtin.template', 'deploy-access.yaml.j2') }}"
+  when: not ansible_check_mode
+
+- name: Apply the service account and its bindings
+  ansible.builtin.command:
+    argv: "{{ k3s_node__kubectl + ['apply', '--filename', '-'] }}"
+    stdin: "{{ k3s_node__deploy_objects }}"
+  register: k3s_node__deploy_applied
+  changed_when: k3s_node__deploy_applied.stdout is search(' (created|configured)$', multiline=true)
+  when: not ansible_check_mode
+
+- name: Read the bindings the role created
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['get', 'rolebindings', '--all-namespaces', '--selector', k3s_node__deploy_label,
+         '--output', 'jsonpath={range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'] }}
+  register: k3s_node__deploy_bindings
+  changed_when: false
+  when: not ansible_check_mode
+
+# A namespace dropped from the list loses the binding; the namespace itself and its workloads stay.
+- name: Remove the bindings of namespaces no longer listed
+  ansible.builtin.command:
+    argv: "{{ k3s_node__kubectl + ['delete', 'rolebinding', '--namespace', item.split(' ')[0], item.split(' ')[1]] }}"
+  loop: >-
+    {{ k3s_node__deploy_bindings.stdout_lines | default([])
+       | reject('match', '^(' ~ (k3s_node_deploy_namespaces | map('regex_escape') | join('|') or '(?!)') ~ ') '
+                ~ (k3s_node_deploy_user | regex_escape) ~ '-deploy$') | list }}
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Read the service account token
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['get', 'secret', '--namespace', k3s_node__deploy_namespace,
+         k3s_node_deploy_user ~ '-token', '--output', 'jsonpath={.data.token}'] }}
+  register: k3s_node__deploy_token_read
+  changed_when: false
+  no_log: true
+  # The token controller fills the secret shortly after it is created.
+  retries: 10
+  delay: 3
+  until: k3s_node__deploy_token_read.stdout | length > 0
+  when: not ansible_check_mode
+
+- name: Read the cluster certificate authority
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['config', 'view', '--raw', '--minify', '--output',
+         'jsonpath={.clusters[0].cluster.certificate-authority-data}'] }}
+  register: k3s_node__deploy_ca_read
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Write the pipeline's kubeconfig
+  ansible.builtin.template:
+    src: deploy.kubeconfig.j2
+    dest: "{{ k3s_node__deploy_kubeconfig }}"
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    k3s_node__deploy_token: "{{ k3s_node__deploy_token_read.stdout | b64decode }}"
+    k3s_node__deploy_ca: "{{ k3s_node__deploy_ca_read.stdout }}"
+  no_log: true
+  when: not ansible_check_mode

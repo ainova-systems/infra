@@ -1,0 +1,72 @@
+---
+# Internal, lazily evaluated values. Not inputs: set the documented variables in defaults/main.yml instead.
+
+k3s_node__version_pattern: '^v([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]k3s([0-9]+)$'
+k3s_node__components: [coredns, servicelb, traefik, local-storage, metrics-server, runtimes]
+k3s_node__path_pattern: '^/[A-Za-z0-9._/-]+$'
+k3s_node__ifname_pattern: '^[A-Za-z0-9._-]{1,15}$'
+k3s_node__san_pattern: '^[A-Za-z0-9.:-]+$'
+k3s_node__user_pattern: '^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$'
+k3s_node__key_pattern: '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh[.]com) [A-Za-z0-9+/=]+$'
+# Kubernetes object names (DNS labels) and a tag-followed image without digest.
+k3s_node__name_pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+k3s_node__tag_pattern: '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$'
+k3s_node__window_pattern: '^[A-Za-z0-9*:.,/~ +-]+$'
+
+# Installed paths.
+k3s_node__binary: /usr/local/bin/k3s
+k3s_node__config_dir: /etc/rancher/k3s
+k3s_node__config: /etc/rancher/k3s/config.yaml
+k3s_node__kubeconfig: /etc/rancher/k3s/k3s.yaml
+k3s_node__unit: /etc/systemd/system/k3s.service
+k3s_node__unit_marker: "# Managed by the k3s_node role"
+k3s_node__role_dir: /etc/k3s-node
+k3s_node__guard_file: /etc/k3s-node/guard.nft
+k3s_node__guard_table: k3s_node_guard
+k3s_node__guard_unit: k3s-node-guard
+k3s_node__kubectl: [/usr/local/bin/k3s, kubectl, --kubeconfig, /etc/rancher/k3s/k3s.yaml]
+
+# Ports of k3s that answer only on trusted interfaces: the embedded etcd, the embedded registry, the API and its
+# supervisor, the kubelet and the component health and metrics ports, NodePorts; flannel and its WireGuard backends.
+k3s_node__guarded_tcp: ["2379-2381", "5001", "6443-6444", "10248-10260", "{{ k3s_node_node_port_range }}"]
+k3s_node__guarded_udp: ["8472", "51820-51821", "{{ k3s_node_node_port_range }}"]
+k3s_node__pod_interfaces: [lo, cni0, flannel.1, flannel-v6.1, flannel-wg, flannel-wg-v6]
+
+# The declared and the installed version as comparable numbers: major, minor, patch, k3s build.
+k3s_node__declared: "{{ k3s_node_version | regex_replace('^v', '') | regex_replace('[+]k3s', '.') | split('.') | map('int') | list }}"
+k3s_node__installed_version: >-
+  {{ (k3s_node__version_out.stdout | default('') | regex_search('v[0-9]+[.][0-9]+[.][0-9]+[+]k3s[0-9]+')) or '' }}
+k3s_node__installed: >-
+  {{ (k3s_node__installed_version | regex_replace('^v', '') | regex_replace('[+]k3s', '.') | split('.') | map('int') | list)
+     if k3s_node__installed_version else [] }}
+k3s_node__binary_present: "{{ k3s_node__binary_stat.stat.exists | default(false) }}"
+k3s_node__unit_text: "{{ k3s_node__unit_read.stdout | default('') }}"
+k3s_node__unit_present: "{{ (k3s_node__unit_read.rc | default(1)) == 0 }}"
+k3s_node__managed: "{{ k3s_node__unit_present and k3s_node__unit_marker in k3s_node__unit_text }}"
+k3s_node__data_present: "{{ k3s_node__data_stat.stat.exists | default(false) }}"
+# A k3s another tool installed: a binary, unit or data directory without the role's unit.
+k3s_node__foreign: "{{ not k3s_node__managed and (k3s_node__binary_present or k3s_node__unit_present or k3s_node__data_present) }}"
+k3s_node__downgrade: "{{ k3s_node__installed | length == 4 and k3s_node__declared < k3s_node__installed }}"
+k3s_node__minor_jump: >-
+  {{ k3s_node__installed | length == 4
+     and (k3s_node__declared[0] != k3s_node__installed[0] or k3s_node__declared[1] > k3s_node__installed[1] + 1) }}
+
+# The deployment access: its service account lives in its own namespace; the role labels what it creates.
+k3s_node__deploy: "{{ k3s_node_deploy_user | length > 0 }}"
+k3s_node__deploy_namespace: k3s-node-deploy
+k3s_node__deploy_kubeconfig: "/etc/rancher/k3s/deploy-{{ k3s_node_deploy_user }}.yaml"
+k3s_node__deploy_label: app.kubernetes.io/managed-by=k3s_node
+# authorized_keys of the account: no shell, no agent, only a forward to the API on loopback.
+k3s_node__deploy_key_options: 'restrict,port-forwarding,permitopen="127.0.0.1:6443"'
+
+# Image refresh.
+k3s_node__refresh: "{{ k3s_node_refresh | length > 0 }}"
+k3s_node__refresh_command: /usr/local/libexec/k3s-node-refresh
+k3s_node__refresh_list: /etc/k3s-node/refresh.list
+k3s_node__refresh_unit: k3s-node-refresh
+k3s_node__refresh_unit_dir: /etc/systemd/system
+# Check: whole hours since the last successful refresh run; -1 when none.
+k3s_node__refresh_hours: >-
+  {%- set lines = k3s_node__refresh_clock.stdout_lines | default([]) -%}
+  {{ (((lines[0] | int) - (lines[1] | int)) // 3600)
+     if lines | length == 2 and lines[1] is match('^[0-9]+$') else -1 }}

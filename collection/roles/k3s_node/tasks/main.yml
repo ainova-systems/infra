@@ -1,0 +1,161 @@
+---
+# Apply: k3s at the declared version behind the port guard, with encrypted secrets, a root-only kubeconfig, the
+# pipeline account and the image refresh. Idempotent; k3s restarts only when its binary, configuration or unit
+# changed.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the installed k3s
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Guard ownership, the data mount and the version step
+  ansible.builtin.include_tasks: guard.yml
+
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the root-owned directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ k3s_node__role_dir }}"
+    - "{{ k3s_node__config_dir }}"
+
+# The guard is in place before k3s opens a port, on the first start and on every boot.
+- name: Write the port guard
+  ansible.builtin.template:
+    src: guard.nft.j2
+    dest: "{{ k3s_node__guard_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft --check --file %s
+  register: k3s_node__guard_written
+
+- name: Write the port guard unit
+  ansible.builtin.template:
+    src: guard.service.j2
+    dest: /etc/systemd/system/{{ k3s_node__guard_unit }}.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: k3s_node__guard_unit_written
+
+- name: Run the port guard
+  ansible.builtin.systemd_service:
+    name: "{{ k3s_node__guard_unit }}.service"
+    daemon_reload: "{{ k3s_node__guard_unit_written is changed }}"
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Reload the port guard
+  ansible.builtin.systemd_service:
+    name: "{{ k3s_node__guard_unit }}.service"
+    state: reloaded
+  when:
+    - not ansible_check_mode
+    - k3s_node__guard_written is changed
+
+- name: Write the k3s configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ k3s_node__config }}"
+    owner: root
+    group: root
+    mode: "0600"
+  register: k3s_node__config_written
+
+- name: Write the k3s unit
+  ansible.builtin.template:
+    src: k3s.service.j2
+    dest: "{{ k3s_node__unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: k3s_node__unit_written
+
+- name: Install the k3s binary
+  ansible.builtin.get_url:
+    url: "{{ k3s_node_download_base }}/{{ k3s_node_version | urlencode }}/k3s"
+    checksum: sha256:{{ k3s_node_sha256 }}
+    dest: "{{ k3s_node__binary }}"
+    owner: root
+    group: root
+    mode: "0755"
+  register: k3s_node__binary_written
+
+- name: Report the k3s start
+  ansible.builtin.debug:
+    msg: >-
+      would {{ 'start' if not k3s_node__binary_present else 'restart' }} k3s {{ k3s_node_version }}
+      {{- (' (from ' ~ k3s_node__installed_version ~ ')')
+          if k3s_node__installed_version and k3s_node__installed_version != k3s_node_version else '' }}
+  when:
+    - ansible_check_mode
+    - k3s_node__config_written is changed or k3s_node__unit_written is changed or k3s_node__binary_written is changed
+
+- name: Run k3s
+  ansible.builtin.systemd_service:
+    name: k3s.service
+    daemon_reload: "{{ k3s_node__unit_written is changed }}"
+    enabled: true
+    state: >-
+      {{ 'restarted' if k3s_node__config_written is changed or k3s_node__unit_written is changed
+         or k3s_node__binary_written is changed else 'started' }}
+  when: not ansible_check_mode
+
+- name: Wait for the node to be ready
+  ansible.builtin.command:
+    argv: "{{ k3s_node__kubectl + ['wait', '--for=condition=Ready', 'node', '--all', '--timeout=' ~ k3s_node_ready_timeout ~ 's'] }}"
+  register: k3s_node__ready
+  changed_when: false
+  # The API may not answer yet right after a (re)start.
+  retries: 12
+  delay: 5
+  until: k3s_node__ready.rc == 0
+  when: not ansible_check_mode
+
+- name: Read the secrets encryption
+  ansible.builtin.command:
+    argv: ["{{ k3s_node__binary }}", secrets-encrypt, status, --data-dir, "{{ k3s_node_data_dir }}"]
+  register: k3s_node__encryption
+  changed_when: false
+  failed_when: false
+  # Right after the first start the node is not yet known as the control plane, and the status is refused.
+  retries: 12
+  delay: 5
+  until: k3s_node__encryption.rc == 0
+  when: not ansible_check_mode
+
+- name: Assert the secrets are encrypted
+  ansible.builtin.assert:
+    that:
+      - k3s_node__encryption.rc == 0
+      - "'Encryption Status: Enabled' in k3s_node__encryption.stdout"
+    fail_msg: >-
+      k3s reports secrets encryption as not enabled: {{ k3s_node__encryption.stdout | default('') }}
+      {{ k3s_node__encryption.stderr | default('') }}
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Set up the deployment access
+  ansible.builtin.include_tasks: deploy.yml
+  when: k3s_node__deploy | bool
+
+- name: Leave the image refresh
+  ansible.builtin.include_tasks: refresh_leave.yml
+  when: not (k3s_node__refresh | bool)
+
+- name: Schedule the image refresh
+  ansible.builtin.include_tasks: refresh.yml
+  when: k3s_node__refresh | bool

@@ -1,0 +1,133 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system and architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '26.04'
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: k3s_node supports Ubuntu 26.04 on x86_64 with systemd only.
+    quiet: true
+
+- name: Assert the version, paths and components
+  ansible.builtin.assert:
+    that:
+      - k3s_node_version is string and k3s_node_version is match(k3s_node__version_pattern)
+      - k3s_node_sha256 is string and k3s_node_sha256 is match('^[a-f0-9]{64}$')
+      - k3s_node_download_base is string and k3s_node_download_base is match('^https://[^ ]+[^/ ]$')
+      - k3s_node_data_dir is string and k3s_node_data_dir is match(k3s_node__path_pattern) and k3s_node_data_dir != '/'
+      - k3s_node_data_mount is string
+      - >-
+        k3s_node_data_mount == ''
+        or (k3s_node_data_mount is match(k3s_node__path_pattern) and k3s_node_data_mount != '/'
+            and k3s_node_data_dir.startswith(k3s_node_data_mount | regex_replace('/+$', '') ~ '/'))
+      - k3s_node_disable is sequence and k3s_node_disable is not string
+      - k3s_node_disable | difference(k3s_node__components) | length == 0
+      - k3s_node_image_gc_high_percent is integer and k3s_node_image_gc_low_percent is integer
+      - k3s_node_image_gc_low_percent >= 1 and k3s_node_image_gc_low_percent < k3s_node_image_gc_high_percent
+      - k3s_node_image_gc_high_percent <= 100
+      - k3s_node_node_port_range is string and k3s_node_node_port_range is match('^[0-9]{4,5}-[0-9]{4,5}$')
+      - (k3s_node_node_port_range.split('-')[0] | int) >= 1024
+      - (k3s_node_node_port_range.split('-')[0] | int) < (k3s_node_node_port_range.split('-')[1] | int)
+      - (k3s_node_node_port_range.split('-')[1] | int) <= 32767
+      - k3s_node_trusted_interfaces is sequence and k3s_node_trusted_interfaces is not string
+      - k3s_node_trusted_interfaces | select('string') | select('match', k3s_node__ifname_pattern) | list | length == k3s_node_trusted_interfaces | length
+      - k3s_node_tls_san is sequence and k3s_node_tls_san is not string
+      - k3s_node_tls_san | select('string') | select('match', k3s_node__san_pattern) | list | length == k3s_node_tls_san | length
+      - k3s_node_ready_timeout is integer and k3s_node_ready_timeout >= 60
+    fail_msg: >-
+      k3s_node_version is a k3s release (v1.36.8+k3s1) with k3s_node_sha256 the SHA-256 of its amd64 binary;
+      k3s_node_download_base an https URL; k3s_node_data_dir an absolute path, under k3s_node_data_mount when that is
+      set; k3s_node_disable a subset of {{ k3s_node__components | join(', ') }}; image garbage collection thresholds
+      with low below high, both percentages; k3s_node_node_port_range <from>-<to> between 1024 and 32767;
+      k3s_node_trusted_interfaces interface names; k3s_node_tls_san names or addresses; k3s_node_ready_timeout at
+      least 60 seconds.
+    quiet: true
+
+- name: Assert the deployment access
+  ansible.builtin.assert:
+    that:
+      - k3s_node_deploy_user is string
+      - k3s_node_deploy_user == '' or k3s_node_deploy_user is match(k3s_node__user_pattern)
+      - k3s_node_deploy_user not in ['root', 'k3s']
+      - k3s_node_deploy_keys is sequence and k3s_node_deploy_keys is not string
+      - k3s_node_deploy_keys | select('string') | select('match', k3s_node__key_pattern) | list | length == k3s_node_deploy_keys | length
+      - k3s_node_deploy_namespaces is sequence and k3s_node_deploy_namespaces is not string
+      - k3s_node_deploy_namespaces | select('string') | select('match', k3s_node__name_pattern) | list | length == k3s_node_deploy_namespaces | length
+      - k3s_node_deploy_namespaces | unique | length == k3s_node_deploy_namespaces | length
+      - k3s_node_deploy_namespaces | intersect(['kube-system', 'kube-public', 'kube-node-lease', 'default', k3s_node__deploy_namespace]) | length == 0
+      - k3s_node_deploy_user != '' or (k3s_node_deploy_keys | length == 0 and k3s_node_deploy_namespaces | length == 0)
+    fail_msg: >-
+      k3s_node_deploy_user is a lowercase account name ([a-z0-9-], not root) or empty; k3s_node_deploy_keys public
+      keys "<type> <base64>" without options or comment; k3s_node_deploy_namespaces distinct namespace names, none of
+      kube-system, kube-public, kube-node-lease, default or {{ k3s_node__deploy_namespace }}; keys and namespaces only
+      with a user.
+    quiet: true
+
+- name: Assert the image refresh
+  ansible.builtin.assert:
+    that:
+      - k3s_node_refresh is sequence and k3s_node_refresh is not string
+      - k3s_node_refresh | select('mapping') | list | length == k3s_node_refresh | length
+      - k3s_node_refresh | rejectattr('namespace', 'defined') | list | length == 0
+      - k3s_node_refresh | rejectattr('deployment', 'defined') | list | length == 0
+      - k3s_node_refresh | rejectattr('image', 'defined') | list | length == 0
+      - k3s_node_refresh | map(attribute='namespace') | select('string') | select('match', k3s_node__name_pattern) | list | length == k3s_node_refresh | length
+      - k3s_node_refresh | map(attribute='deployment') | select('string') | select('match', k3s_node__name_pattern) | list | length == k3s_node_refresh | length
+      - k3s_node_refresh | map(attribute='image') | select('string') | select('match', k3s_node__tag_pattern) | list | length == k3s_node_refresh | length
+      - k3s_node_refresh | selectattr('container', 'defined') | map(attribute='container') | reject('match', k3s_node__name_pattern) | list | length == 0
+      - k3s_node_refresh | selectattr('copy_command', 'defined') | map(attribute='copy_command') | reject('string') | list | length == 0
+      - k3s_node_refresh | selectattr('copy_command', 'defined') | map(attribute='copy_command') | select('search', '[\t\n\r]') | list | length == 0
+      - >-
+        k3s_node_refresh | map(attribute='namespace') | zip(k3s_node_refresh | map(attribute='deployment'))
+        | map('join', '/') | unique | length == k3s_node_refresh | length
+      - k3s_node_refresh_window is string
+      - not (k3s_node__refresh | bool) or k3s_node_refresh_window is match(k3s_node__window_pattern)
+      - k3s_node_refresh_ready_timeout is integer and k3s_node_refresh_ready_timeout >= 30
+      - k3s_node_refresh_max_age_hours is integer and k3s_node_refresh_max_age_hours >= 24
+      - k3s_node_refresh_state_dir is string and k3s_node_refresh_state_dir is match(k3s_node__path_pattern)
+      - k3s_node_refresh_state_dir != '/'
+    fail_msg: >-
+      Each k3s_node_refresh item names namespace and deployment (Kubernetes names), image (<registry>/<repo>:<tag>, no
+      digest), optionally container and copy_command (one line); each Deployment once; with items,
+      k3s_node_refresh_window is a systemd calendar expression; k3s_node_refresh_ready_timeout at least 30 seconds,
+      k3s_node_refresh_max_age_hours at least 24, k3s_node_refresh_state_dir an absolute path.
+    quiet: true
+
+- name: Read the refresh window as systemd parses it
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, --, "{{ k3s_node_refresh_window }}"]
+  register: k3s_node__window
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__refresh | bool
+
+- name: Assert the refresh window is a calendar expression
+  ansible.builtin.assert:
+    that:
+      - k3s_node__window.rc == 0
+    fail_msg: >-
+      systemd does not accept k3s_node_refresh_window '{{ k3s_node_refresh_window }}': give an OnCalendar expression
+      such as *-*-* 02..04:00/10:00.
+    quiet: true
+  when: k3s_node__refresh | bool
+
+- name: Read the Docker service
+  ansible.builtin.command:
+    argv: [systemctl, show, docker.service, --property=LoadState]
+  register: k3s_node__docker
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Assert no Docker on the host
+  ansible.builtin.assert:
+    that:
+      - "'LoadState=loaded' not in k3s_node__docker.stdout_lines | default([])"
+    fail_msg: >-
+      docker.service is installed: k3s_node runs containers through the containerd embedded in k3s and does not share
+      the host with Docker. Remove Docker (container_engine) first.
+    quiet: true

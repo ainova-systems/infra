@@ -1,0 +1,33 @@
+{{ k3s_node__unit_marker }}; changes here are overwritten.
+[Unit]
+Description=k3s server
+Documentation=https://docs.k3s.io
+Wants=network-online.target
+After=network-online.target {{ k3s_node__guard_unit }}.service
+# The guarded ports are closed before k3s opens them, and k3s stops when the guard goes.
+Requires={{ k3s_node__guard_unit }}.service
+{% if k3s_node_data_mount %}
+# The data directory is on {{ k3s_node_data_mount }}: no start on the system disk underneath it.
+RequiresMountsFor={{ k3s_node_data_dir }}
+{% endif %}
+
+[Service]
+Type=notify
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5s
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+{% if k3s_node_data_mount %}
+ExecStartPre=/usr/bin/mountpoint --quiet {{ k3s_node_data_mount }}
+{% endif %}
+ExecStart={{ k3s_node__binary }} server --config {{ k3s_node__config }}
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: k3s_node
+  namespace: ainova
+  author: Ainova Systems
+  description: A single-node k3s server with guarded ports, encrypted secrets, a namespaced pipeline account and digest refresh
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+  galaxy_tags: [k3s, kubernetes, containerd]
+# Needs host_base first (admin account, SSH, ufw). A host with Docker (container_engine) is refused. An encrypted data
+# directory comes from a data disk mounted before this role runs.
+dependencies: []

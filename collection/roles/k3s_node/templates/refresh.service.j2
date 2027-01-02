@@ -1,0 +1,11 @@
+# Managed by the k3s_node role; changes here are overwritten.
+[Unit]
+Description=Digest refresh of the Deployments listed in {{ k3s_node__refresh_list }}
+Wants=network-online.target
+After=network-online.target k3s.service
+
+[Service]
+Type=oneshot
+ExecStart={{ k3s_node__refresh_command }} {{ k3s_node__refresh_list }} {{ k3s_node_refresh_state_dir }} {{ k3s_node_refresh_ready_timeout }}
+# Per Deployment: a pull, the copy, the new version and possibly the previous one.
+TimeoutStartSec={{ (k3s_node_refresh | length) * (3600 + 2 * (k3s_node_refresh_ready_timeout | int)) }}

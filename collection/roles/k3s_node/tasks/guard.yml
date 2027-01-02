@@ -1,0 +1,35 @@
+---
+# Apply only, after the probe and before the first change: the k3s on the host is this role's or none, the data
+# disk is mounted, and the declared version is at most one minor release ahead of the installed one.
+
+- name: Assert no k3s another tool installed
+  ansible.builtin.assert:
+    that:
+      - not (k3s_node__foreign | bool)
+    fail_msg: >-
+      {{ k3s_node__binary }}, {{ k3s_node__unit }} or {{ k3s_node_data_dir }} exists without the unit of the k3s_node
+      role: another tool installed k3s here. Nothing was changed. Uninstall it (k3s-uninstall.sh), or move its
+      workloads to a host this role installs.
+    quiet: true
+
+- name: Assert the data mount is mounted
+  ansible.builtin.assert:
+    that:
+      - k3s_node__mounted.rc == 0
+    fail_msg: >-
+      {{ k3s_node_data_mount }} is not mounted, so {{ k3s_node_data_dir }} would land on the system disk. Nothing was
+      changed. Mount the data disk first.
+    quiet: true
+  when: k3s_node_data_mount | length > 0
+
+- name: Assert the declared version is a step the installed one may take
+  ansible.builtin.assert:
+    that:
+      - not k3s_node__binary_present or k3s_node__installed | length == 4
+      - not (k3s_node__downgrade | bool)
+      - not (k3s_node__minor_jump | bool)
+    fail_msg: >-
+      k3s {{ k3s_node__installed_version or 'of unknown version' }} is installed and {{ k3s_node_version }} declared.
+      Nothing was changed. k3s moves at most one minor release per apply and never down: declare
+      {{ 'a version of the same or the next minor release' if k3s_node__installed | length == 4 else 'a version after reading k3s --version' }}.
+    quiet: true

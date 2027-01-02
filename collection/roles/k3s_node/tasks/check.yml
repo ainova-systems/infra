@@ -1,0 +1,305 @@
+---
+# Read-only check: the k3s binary, configuration, unit and port guard match the declared ones and run; the node is
+# ready, its secrets are encrypted and its kubeconfig is root-only; the data directory is on the mounted data disk;
+# the pipeline account can deploy only where it is meant to; the listed Deployments are refreshed on time. One
+# assert lists every failed control; the version and node state are reported. kubectl and the secrets status are
+# read through the installed k3s itself, the subject of the check, and only when it is installed.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the installed k3s
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Read the files the role writes
+  ansible.builtin.command:
+    argv: [cat, --, "{{ item }}"]
+  loop:
+    - "{{ k3s_node__config }}"
+    - "{{ k3s_node__guard_file }}"
+    - /etc/systemd/system/{{ k3s_node__guard_unit }}.service
+  register: k3s_node__contents
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the modes of the configuration and the kubeconfig
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ k3s_node__config }}"
+    - "{{ k3s_node__kubeconfig }}"
+  register: k3s_node__modes
+
+- name: Read the state of k3s and the port guard
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ item }}", --property=UnitFileState, --property=ActiveState]
+  loop: [k3s.service, "{{ k3s_node__guard_unit }}.service"]
+  register: k3s_node__units
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the loaded port guard
+  ansible.builtin.command:
+    argv: [nft, list, table, inet, "{{ k3s_node__guard_table }}"]
+  register: k3s_node__guard_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the file system of the data directory
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --output, TARGET, --target, "{{ k3s_node_data_dir }}"]
+  register: k3s_node__data_fs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node_data_mount | length > 0
+
+- name: Read the node
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['get', 'nodes', '--output',
+         k3s_node__node_jsonpath] }}
+  register: k3s_node__nodes
+  vars:
+    k3s_node__node_jsonpath: >-
+      jsonpath={range .items[*]}{.metadata.name} {.status.nodeInfo.kubeletVersion}
+      {range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__binary_present | bool
+
+- name: Read the secrets encryption
+  ansible.builtin.command:
+    argv: ["{{ k3s_node__binary }}", secrets-encrypt, status, --data-dir, "{{ k3s_node_data_dir }}"]
+  register: k3s_node__encryption
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__binary_present | bool
+
+- name: Read the deployment account
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ k3s_node_deploy_user }}"]
+  register: k3s_node__deploy_account
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__deploy | bool
+
+- name: Read the deployment account's keys
+  ansible.builtin.command:
+    argv: [cat, --, "/var/lib/{{ k3s_node_deploy_user }}/.ssh/authorized_keys"]
+  register: k3s_node__deploy_keys_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__deploy | bool
+
+- name: Read the deployment kubeconfig
+  ansible.builtin.stat:
+    path: "{{ k3s_node__deploy_kubeconfig }}"
+    get_checksum: false
+  register: k3s_node__deploy_kubeconfig_stat
+  when: k3s_node__deploy | bool
+
+- name: Read what SSH allows the deployment account
+  ansible.builtin.command:
+    argv: [sshd, -T, -C, "user={{ k3s_node_deploy_user }},host=check.invalid,addr=192.0.2.1"]
+  register: k3s_node__deploy_sshd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__deploy | bool
+
+# Each probe is "<verb> <resource> <namespace> <expected answer>"; the answers come back in the same order.
+- name: Read what the pipeline identity may do
+  ansible.builtin.command:
+    argv: >-
+      {{ k3s_node__kubectl + ['auth', 'can-i', '--as', 'system:serviceaccount:' ~ k3s_node__deploy_namespace ~ ':'
+         ~ k3s_node_deploy_user, item.split(' ')[0], item.split(' ')[1], '--namespace', item.split(' ')[2]] }}
+  loop: "{{ k3s_node__can_i }}"
+  register: k3s_node__deploy_can
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - k3s_node__deploy | bool
+    - k3s_node__binary_present | bool
+  vars:
+    k3s_node__can_i: >-
+      {{ k3s_node_deploy_namespaces | map('regex_replace', '^(.*)$', 'create deployments \1 yes') | list
+         + ['create deployments kube-system no', 'get secrets kube-system no', 'create rolebindings '
+            ~ (k3s_node_deploy_namespaces | first | default('default')) ~ ' no'] }}
+
+- name: Read the refresh script, list and units
+  ansible.builtin.command:
+    argv: [cat, --, "{{ item }}"]
+  loop:
+    - "{{ k3s_node__refresh_command }}"
+    - "{{ k3s_node__refresh_list }}"
+    - "{{ k3s_node__refresh_unit_dir }}/{{ k3s_node__refresh_unit }}.service"
+    - "{{ k3s_node__refresh_unit_dir }}/{{ k3s_node__refresh_unit }}.timer"
+  register: k3s_node__refresh_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__refresh | bool
+
+- name: Read the refresh timer state
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ k3s_node__refresh_unit }}.timer", --property=UnitFileState, --property=ActiveState]
+  register: k3s_node__refresh_timer_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__refresh | bool
+
+- name: Read the last successful refresh and the host clock
+  ansible.builtin.command:
+    argv: [sh, -c, 'date +%s; cat -- "$1" 2>/dev/null || echo -1', sh, "{{ k3s_node_refresh_state_dir }}/checked"]
+    expand_argument_vars: false
+  register: k3s_node__refresh_clock
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__refresh | bool
+
+- name: Read the last event of each refreshed Deployment
+  ansible.builtin.command:
+    argv: [tail, --lines=1, --, "{{ k3s_node_refresh_state_dir }}/{{ item.namespace }}.{{ item.deployment }}/history"]
+  loop: "{{ k3s_node_refresh }}"
+  loop_control:
+    label: "{{ item.namespace }}/{{ item.deployment }}"
+  register: k3s_node__refresh_last
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the refreshed Deployments
+  ansible.builtin.command:
+    argv: "{{ k3s_node__kubectl + ['get', 'deployment', '--namespace', item.namespace, item.deployment, '--output', 'name'] }}"
+  loop: "{{ k3s_node_refresh }}"
+  loop_control:
+    label: "{{ item.namespace }}/{{ item.deployment }}"
+  register: k3s_node__refresh_deployments
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__binary_present | bool
+
+- name: Read the refresh leftovers of a host without refresh
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ k3s_node__refresh_unit_dir }}/{{ k3s_node__refresh_unit }}.timer"
+    - "{{ k3s_node__refresh_unit_dir }}/{{ k3s_node__refresh_unit }}.service"
+    - "{{ k3s_node_refresh_state_dir }}"
+  register: k3s_node__refresh_leftovers
+  when: not (k3s_node__refresh | bool)
+
+- name: Report the node
+  ansible.builtin.debug:
+    msg: >-
+      k3s_node: {{ k3s_node__installed_version or 'k3s not installed' }};
+      node {{ k3s_node__nodes.stdout | default('') | trim or 'not read' }};
+      disabled {{ k3s_node_disable | join(', ') or 'nothing' }}
+      {%- if k3s_node__refresh | bool %}; last successful refresh
+      {{ k3s_node__refresh_hours ~ ' h ago' if k3s_node__refresh_hours | int >= 0 else 'never' }}{% endif %}
+
+- name: Assert k3s_node controls
+  ansible.builtin.assert:
+    that:
+      - k3s_node__failures | length == 0
+    fail_msg: "k3s_node FAILED: {{ k3s_node__failures | join('; ') }}"
+    success_msg: "k3s_node OK: k3s {{ k3s_node_version }} ready behind its port guard"
+    quiet: true
+  vars:
+    k3s_node__unit_state: "{{ k3s_node__units.results[0].stdout_lines | default([]) }}"
+    k3s_node__guard_state: "{{ k3s_node__units.results[1].stdout_lines | default([]) }}"
+    k3s_node__config_stat: "{{ k3s_node__modes.results[0].stat }}"
+    k3s_node__kubeconfig_stat: "{{ k3s_node__modes.results[1].stat }}"
+    k3s_node__refresh_expected:
+      - "{{ lookup('ansible.builtin.file', 'k3s-node-refresh.sh') | trim }}"
+      - "{{ lookup('ansible.builtin.template', 'refresh.list.j2') | trim }}"
+      - "{{ lookup('ansible.builtin.template', 'refresh.service.j2') | trim }}"
+      - "{{ lookup('ansible.builtin.template', 'refresh.timer.j2') | trim }}"
+    k3s_node__same: "{{ k3s_node__contents.results | map(attribute='stdout', default='') | map('trim') | list }}"
+    k3s_node__failures_text: >-
+      {{ '' if k3s_node__binary_present and k3s_node__binary_stat.stat.checksum == k3s_node_sha256
+         else 'the k3s binary ' ~ k3s_node__binary ~ ' is missing or is not the declared release;' }}
+      {{- '' if k3s_node__installed_version == k3s_node_version
+         else ' k3s reports ' ~ (k3s_node__installed_version or 'no version') ~ ', not ' ~ k3s_node_version ~ ';' }}
+      {{- '' if k3s_node__managed and (k3s_node__unit_text | trim) == (lookup('ansible.builtin.template', 'k3s.service.j2') | trim)
+         else ' the unit ' ~ k3s_node__unit ~ ' is missing or differs from the role;' }}
+      {{- '' if k3s_node__same[0] == (lookup('ansible.builtin.template', 'config.yaml.j2') | trim)
+                and k3s_node__config_stat.uid | default(-1) == 0 and k3s_node__config_stat.mode | default('') == '0600'
+         else ' the configuration ' ~ k3s_node__config ~ ' is missing, not root-owned 0600, or differs from the role;' }}
+      {{- '' if k3s_node__same[1] == (lookup('ansible.builtin.template', 'guard.nft.j2') | trim)
+                and k3s_node__same[2] == (lookup('ansible.builtin.template', 'guard.service.j2') | trim)
+         else ' the port guard ' ~ k3s_node__guard_file ~ ' or its unit is missing or differs from the role;' }}
+      {{- '' if 'UnitFileState=enabled' in k3s_node__guard_state and 'ActiveState=active' in k3s_node__guard_state
+                and k3s_node__guard_loaded.rc == 0 and 'hook prerouting' in k3s_node__guard_loaded.stdout
+                and 'drop' in k3s_node__guard_loaded.stdout
+         else ' the port guard is not loaded (nft list table inet ' ~ k3s_node__guard_table ~ '), or its unit is not enabled and active;' }}
+      {{- '' if 'UnitFileState=enabled' in k3s_node__unit_state and 'ActiveState=active' in k3s_node__unit_state
+         else ' k3s.service is not enabled and active;' }}
+      {{- '' if (k3s_node__nodes.stdout_lines | default([]) | length) == 1
+                and (k3s_node__nodes.stdout_lines | default(['']))[0].split(' ') | last == 'True'
+         else ' the node is not ready (' ~ (k3s_node__nodes.stdout | default('') | trim or 'no node read') ~ ');' }}
+      {{- '' if 'Encryption Status: Enabled' in k3s_node__encryption.stdout | default('')
+         else ' the secrets of the cluster are not encrypted (k3s secrets-encrypt status);' }}
+      {{- '' if k3s_node__kubeconfig_stat.isreg | default(false) and k3s_node__kubeconfig_stat.uid == 0
+                and k3s_node__kubeconfig_stat.mode == '0600'
+         else ' the kubeconfig ' ~ k3s_node__kubeconfig ~ ' is missing or not root-owned 0600;' }}
+      {%- if k3s_node_data_mount | length > 0 %}
+      {{- '' if k3s_node__mounted.rc == 0 and (k3s_node__data_fs.stdout | default('') | trim) == (k3s_node_data_mount | regex_replace('(.)/+$', '\\1'))
+         else ' ' ~ k3s_node_data_dir ~ ' is not on the mounted ' ~ k3s_node_data_mount ~ ';' }}
+      {%- endif %}
+      {%- if k3s_node__deploy | bool %}
+      {{- '' if k3s_node__deploy_account.rc == 0 and k3s_node__deploy_account.stdout | trim is search(':/usr/sbin/nologin$')
+         else ' the deployment account ' ~ k3s_node_deploy_user ~ ' is missing or has a login shell;' }}
+      {{- '' if (k3s_node__deploy_keys_read.stdout | default('') | trim) == (lookup('ansible.builtin.template', 'authorized_keys.j2') | trim)
+         else ' the keys of ' ~ k3s_node_deploy_user ~ ' differ from the role;' }}
+      {{- '' if k3s_node__deploy_kubeconfig_stat.stat.isreg | default(false) and k3s_node__deploy_kubeconfig_stat.stat.uid == 0
+                and k3s_node__deploy_kubeconfig_stat.stat.mode == '0600'
+         else ' the pipeline kubeconfig ' ~ k3s_node__deploy_kubeconfig ~ ' is missing or not root-owned 0600;' }}
+      {{- '' if k3s_node_deploy_keys | length == 0
+                or (k3s_node__deploy_sshd.rc == 0 and 'allowtcpforwarding no' not in k3s_node__deploy_sshd.stdout_lines
+                    and (k3s_node__deploy_sshd.stdout_lines | select('match', '^allowusers ') | list | length == 0
+                         or ('allowusers ' ~ k3s_node_deploy_user) in k3s_node__deploy_sshd.stdout_lines))
+         else ' SSH does not let ' ~ k3s_node_deploy_user ~ ' log in and forward a port (host_base_ssh_extra_users, host_base_ssh_allow_tcp_forwarding);' }}
+      {%- for r in k3s_node__deploy_can.results | default([])
+            if r.item is defined and (r.stdout | default('') | trim) != r.item.split(' ')[3] %}
+       the pipeline identity answers {{ r.stdout | default('') | trim or 'nothing' }} to
+       {{ r.item.split(' ')[0:3] | join(' ') }}, expected {{ r.item.split(' ')[3] }};
+      {%- endfor %}
+      {%- endif %}
+      {%- if k3s_node__refresh | bool %}
+      {{- '' if k3s_node__refresh_files.results | selectattr('rc', 'equalto', 0) | list | length == 4
+                and k3s_node__refresh_files.results | map(attribute='stdout') | map('trim') | list == k3s_node__refresh_expected
+         else ' the refresh script, list or units differ from the role;' }}
+      {{- '' if 'UnitFileState=enabled' in k3s_node__refresh_timer_state.stdout_lines
+                and 'ActiveState=active' in k3s_node__refresh_timer_state.stdout_lines
+         else ' the timer ' ~ k3s_node__refresh_unit ~ '.timer is not enabled and active;' }}
+      {{- '' if k3s_node__refresh_hours | int >= 0 and k3s_node__refresh_hours | int < k3s_node_refresh_max_age_hours
+         else ' ' ~ ('no refresh run has succeeded yet' if k3s_node__refresh_hours | int < 0
+                     else 'the last successful refresh run is older than ' ~ k3s_node_refresh_max_age_hours ~ ' h')
+              ~ ' (journalctl -u ' ~ k3s_node__refresh_unit ~ '.service);' }}
+      {%- for r in k3s_node__refresh_deployments.results | default([]) if r.rc | default(1) != 0 %}
+       refreshed Deployment {{ r.item.namespace }}/{{ r.item.deployment }} does not exist;
+      {%- endfor %}
+      {%- for r in k3s_node__refresh_last.results | default([]) if (r.stdout | default('')).endswith(' rollback-not-ready') %}
+       {{ r.item.namespace }}/{{ r.item.deployment }} went back to a previous digest that does not become ready either;
+      {%- endfor %}
+      {%- else %}
+      {%- for leftover in k3s_node__refresh_leftovers.results if leftover.stat.exists %}
+       no refresh declared, but refresh leftover {{ leftover.item }} remains;
+      {%- endfor %}
+      {%- endif %}
+    k3s_node__failures: "{{ (k3s_node__failures_text | default('', true)).split(';') | map('trim') | select | list }}"
