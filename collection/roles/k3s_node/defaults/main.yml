@@ -1,0 +1,60 @@
+---
+# k3s_node: one single-node k3s server with its embedded containerd and no Docker. The Kubernetes API, the kubelet,
+# NodePorts and the other ports of k3s answer only on loopback, the pod network and the declared trusted interfaces,
+# through the role's own nftables table: k3s writes its own packet rules, so ufw does not close them.
+
+# k3s release and the SHA-256 of its amd64 binary (sha256sum-amd64.txt of the release). A raised version is taken on
+# the next apply, at most one minor release past the installed one; a lower version stops the run.
+k3s_node_version: v1.36.8+k3s1
+k3s_node_sha256: 6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8
+# Base of the release downloads; the binary is <base>/<version>/k3s.
+k3s_node_download_base: https://github.com/k3s-io/k3s/releases/download
+
+# Data directory of k3s: cluster database, images, local-path volumes.
+k3s_node_data_dir: /var/lib/rancher/k3s
+# Mount point the data directory lives under (an encrypted data disk, for example). Set: the run stops while it is not
+# mounted, and k3s does not start until it is. Empty: the data directory is on the system disk.
+k3s_node_data_mount: ""
+
+# Packaged components switched off (--disable): any of coredns, servicelb, traefik, local-storage, metrics-server,
+# runtimes. traefik and servicelb publish ports 80 and 443 on every address.
+k3s_node_disable: [traefik, servicelb]
+
+# Image garbage collection of the kubelet: above the high disk usage (percent) unused images are removed until the
+# usage is below the low one.
+k3s_node_image_gc_high_percent: 85
+k3s_node_image_gc_low_percent: 80
+
+# Port range of NodePort services. Guarded like the other ports of k3s.
+k3s_node_node_port_range: "30000-32767"
+# Interfaces besides loopback and the pod network on which the guarded ports answer (a VPN interface, for example).
+k3s_node_trusted_interfaces: []
+# Extra names and addresses in the API certificate, for reaching it on a trusted interface.
+k3s_node_tls_san: []
+
+# Seconds the node has to report Ready after k3s starts or restarts.
+k3s_node_ready_timeout: 300
+
+# Deployment access for a pipeline, without root. Empty user: none. The account logs in with no shell and may only
+# forward a port to the API on loopback; its Kubernetes identity may change objects only in the listed namespaces.
+k3s_node_deploy_user: ""
+# Public keys (type + body) of the pipeline. Empty: nobody logs in as the account.
+k3s_node_deploy_keys: []
+# Namespaces the pipeline deploys to; created when missing.
+k3s_node_deploy_namespaces: []
+# Pod Security level enforced in those namespaces: baseline (no privileged pods, host namespaces or hostPath
+# volumes, so the pipeline cannot reach root on the node) or restricted. privileged is refused.
+k3s_node_deploy_pod_security: baseline
+
+# Deployments kept on the newest digest of their tag. Each item: {namespace, deployment, image (<registry>/<repo>:<tag>),
+# container (optional; the only container when omitted), copy_command (optional; a shell command run as root before
+# every version change: the change is skipped when it fails)}. README "Image refresh".
+k3s_node_refresh: []
+# Refresh window: a systemd calendar expression (OnCalendar). Required with k3s_node_refresh.
+k3s_node_refresh_window: ""
+# Seconds a new version has to become ready before the previous digest comes back.
+k3s_node_refresh_ready_timeout: 600
+# Hours since the last successful refresh run after which check fails.
+k3s_node_refresh_max_age_hours: 48
+# Root-owned directory of the refresh state: one history per Deployment, rejected digests, the last successful run.
+k3s_node_refresh_state_dir: /var/lib/k3s-node-refresh

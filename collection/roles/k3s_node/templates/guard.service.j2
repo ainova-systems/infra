@@ -1,0 +1,17 @@
+# Managed by the k3s_node role; changes here are overwritten.
+[Unit]
+Description=Packet guard of the k3s ports
+Wants=network-pre.target
+Before=network-pre.target k3s.service
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f {{ k3s_node__guard_file }}
+ExecReload=/usr/sbin/nft -f {{ k3s_node__guard_file }}
+ExecStop=/usr/sbin/nft delete table inet {{ k3s_node__guard_table }}
+
+[Install]
+WantedBy=sysinit.target

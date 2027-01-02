@@ -1,0 +1,41 @@
+---
+# Read-only probe shared by apply and check: the installed binary and its version, the unit, the data directory and
+# its mount.
+
+- name: Read the k3s binary
+  ansible.builtin.stat:
+    path: "{{ k3s_node__binary }}"
+    checksum_algorithm: sha256
+  register: k3s_node__binary_stat
+
+- name: Read the installed k3s version
+  ansible.builtin.command:
+    argv: ["{{ k3s_node__binary }}", --version]
+  register: k3s_node__version_out
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node__binary_stat.stat.exists
+
+- name: Read the k3s unit
+  ansible.builtin.command:
+    argv: [cat, --, "{{ k3s_node__unit }}"]
+  register: k3s_node__unit_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the data directory
+  ansible.builtin.stat:
+    path: "{{ k3s_node_data_dir }}"
+    get_checksum: false
+  register: k3s_node__data_stat
+
+- name: Read whether the data mount is mounted
+  ansible.builtin.command:
+    argv: [mountpoint, --quiet, --, "{{ k3s_node_data_mount }}"]
+  register: k3s_node__mounted
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: k3s_node_data_mount | length > 0

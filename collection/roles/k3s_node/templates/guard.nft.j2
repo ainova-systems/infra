@@ -1,0 +1,15 @@
+#!/usr/sbin/nft -f
+# Managed by the k3s_node role; changes here are overwritten.
+# The ports of k3s answer only on loopback, the pod network and the trusted interfaces. The chain hooks prerouting
+# before destination NAT, so NodePorts are dropped before kube-proxy rewrites them, and it lives in its own table,
+# which the packet rules k3s, kube-proxy, flannel and ufw write do not touch.
+table inet {{ k3s_node__guard_table }}
+delete table inet {{ k3s_node__guard_table }}
+table inet {{ k3s_node__guard_table }} {
+	chain prerouting {
+		type filter hook prerouting priority -150; policy accept;
+		iifname { {{ (k3s_node__pod_interfaces + k3s_node_trusted_interfaces) | map('to_json') | join(', ') }} } accept
+		tcp dport { {{ k3s_node__guarded_tcp | join(', ') }} } ct state new drop
+		udp dport { {{ k3s_node__guarded_udp | join(', ') }} } ct state new drop
+	}
+}

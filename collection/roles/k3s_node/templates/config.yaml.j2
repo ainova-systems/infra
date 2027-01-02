@@ -1,0 +1,20 @@
+# Managed by the k3s_node role; changes here are overwritten.
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+data-dir: {{ k3s_node_data_dir }}
+service-node-port-range: {{ k3s_node_node_port_range }}
+{% if k3s_node_disable | length > 0 %}
+disable:
+{% for component in k3s_node_disable %}
+  - {{ component }}
+{% endfor %}
+{% endif %}
+{% if k3s_node_tls_san | length > 0 %}
+tls-san:
+{% for san in k3s_node_tls_san %}
+  - "{{ san }}"
+{% endfor %}
+{% endif %}
+kubelet-arg:
+  - image-gc-high-threshold={{ k3s_node_image_gc_high_percent }}
+  - image-gc-low-threshold={{ k3s_node_image_gc_low_percent }}

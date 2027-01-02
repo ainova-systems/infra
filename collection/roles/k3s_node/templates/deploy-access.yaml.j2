@@ -1,0 +1,52 @@
+# The pipeline's Kubernetes identity: a service account with a token, edit rights only in the listed namespaces,
+# which enforce a Pod Security level that keeps its pods off the host.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ k3s_node__deploy_namespace }}
+  labels:
+    app.kubernetes.io/managed-by: k3s_node
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ k3s_node_deploy_user }}
+  namespace: {{ k3s_node__deploy_namespace }}
+  labels:
+    app.kubernetes.io/managed-by: k3s_node
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: {{ k3s_node_deploy_user }}-token
+  namespace: {{ k3s_node__deploy_namespace }}
+  labels:
+    app.kubernetes.io/managed-by: k3s_node
+  annotations:
+    kubernetes.io/service-account.name: {{ k3s_node_deploy_user }}
+{% for ns in k3s_node_deploy_namespaces %}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ ns }}
+  labels:
+    pod-security.kubernetes.io/enforce: {{ k3s_node_deploy_pod_security }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ k3s_node_deploy_user }}-deploy
+  namespace: {{ ns }}
+  labels:
+    app.kubernetes.io/managed-by: k3s_node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - kind: ServiceAccount
+    name: {{ k3s_node_deploy_user }}
+    namespace: {{ k3s_node__deploy_namespace }}
+{% endfor %}

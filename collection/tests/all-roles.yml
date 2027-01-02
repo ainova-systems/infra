@@ -27,6 +27,9 @@
     - name: Import cloudflare_tunnel
       ansible.builtin.import_role:
         name: ainova.infra.cloudflare_tunnel
+    - name: Import k3s_node
+      ansible.builtin.import_role:
+        name: ainova.infra.k3s_node
     - name: Import dev_workstation
       ansible.builtin.import_role:
         name: ainova.infra.dev_workstation
@@ -86,6 +89,10 @@
     - name: Check cloudflare_tunnel
       ansible.builtin.import_role:
         name: ainova.infra.cloudflare_tunnel
+        tasks_from: check
+    - name: Check k3s_node
+      ansible.builtin.import_role:
+        name: ainova.infra.k3s_node
         tasks_from: check
     - name: Check dev_workstation
       ansible.builtin.import_role:

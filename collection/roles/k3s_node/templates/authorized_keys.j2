@@ -1,0 +1,4 @@
+# Managed by the k3s_node role; changes here are overwritten.
+{% for key in k3s_node_deploy_keys %}
+{{ k3s_node__deploy_key_options }} {{ key }}
+{% endfor %}

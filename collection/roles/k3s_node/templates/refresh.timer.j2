@@ -1,0 +1,11 @@
+# Managed by the k3s_node role; changes here are overwritten.
+# Fires only inside the refresh window; a missed firing is not caught up outside it (no Persistent=).
+[Unit]
+Description=Digest refresh window of the listed k3s Deployments
+
+[Timer]
+OnCalendar={{ k3s_node_refresh_window }}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

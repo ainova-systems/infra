@@ -1,0 +1,6 @@
+# Managed by the k3s_node role; changes here are overwritten.
+# One Deployment per line, tab-separated: namespace, deployment, container (- for the only one), image tag, copy
+# command (empty for none).
+{% for item in k3s_node_refresh %}
+{{ item.namespace }}	{{ item.deployment }}	{{ item.container | default('-', true) }}	{{ item.image }}	{{ item.copy_command | default('') }}
+{% endfor %}
