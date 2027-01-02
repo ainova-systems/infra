@@ -1,0 +1,67 @@
+---
+# Shared by main.yml and check.yml: refuse unsupported hosts and malformed input before anything runs.
+
+- name: Assert a supported operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '26.04'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: data_disk supports Ubuntu 26.04 with systemd only.
+    quiet: true
+
+- name: Assert the volume, names and paths
+  ansible.builtin.assert:
+    that:
+      - data_disk_device is string and data_disk_device is match(data_disk__device_pattern)
+      - data_disk_model is string
+      - data_disk__physical | bool or data_disk_device.startswith('/dev/disk/by-id/')
+      - (data_disk_initialize | string | lower) in ['true', 'false']
+      - data_disk_name is string and data_disk_name is match(data_disk__name_pattern)
+      - data_disk_keyfile_dir is string and data_disk_keyfile_dir is match(data_disk__path_pattern)
+      - data_disk_keyfile_dir not in ['/', '/etc', '/root']
+      - data_disk_mount is string and data_disk_mount is match(data_disk__path_pattern) and data_disk_mount != '/'
+      - data_disk_mount_options is sequence and data_disk_mount_options is not string
+      - data_disk_mount_options | select('string') | select('match', '^[a-z0-9_=.-]+$') | list | length == data_disk_mount_options | length
+      - data_disk_services is sequence and data_disk_services is not string
+      - data_disk_services | select('string') | select('match', data_disk__unit_pattern) | list | length == data_disk_services | length
+      - data_disk_smartd is boolean
+      - not data_disk_smartd or data_disk__physical | bool
+      - data_disk_smartd_schedule is string and data_disk_smartd_schedule is match('^[A-Za-z0-9()|/.]+$')
+      - data_disk_smartd_temperature is string and data_disk_smartd_temperature is match('^[0-9]+,[0-9]+,[0-9]+$')
+    fail_msg: >-
+      data_disk_device is a /dev path: with data_disk_model (the start of the model string) for a physical disk, or a
+      /dev/disk/by-id/ path for a cloud volume; data_disk_initialize true or false; data_disk_name [a-z0-9_-];
+      data_disk_keyfile_dir and data_disk_mount absolute paths (not /); mount options plain words; data_disk_services
+      unit names; data_disk_smartd only for a physical disk, with a smartd schedule and temperature triple.
+    quiet: true
+
+# Ubuntu's smartmontools.service does not start on a virtual machine (ConditionVirtualization=no): the disks a guest
+# sees are virtual, and their health belongs to the host that holds them.
+- name: Assert smartd runs on a physical host
+  ansible.builtin.assert:
+    that:
+      - not data_disk_smartd or ansible_facts['virtualization_role'] | default('NA') != 'guest'
+    fail_msg: >-
+      data_disk_smartd is set on a virtual machine ({{ ansible_facts['virtualization_type'] | default('unknown') }}):
+      smartd does not run there. Leave data_disk_smartd false; the host that holds the disks watches them.
+    quiet: true
+
+- name: Assert the quota projects
+  ansible.builtin.assert:
+    that:
+      - data_disk_projects is sequence and data_disk_projects is not string
+      - data_disk_projects | select('mapping') | list | length == data_disk_projects | length
+      - data_disk_projects | selectattr('name', 'defined') | selectattr('id', 'defined') | selectattr('path', 'defined')
+        | selectattr('owner', 'defined') | selectattr('limit', 'defined') | list | length == data_disk_projects | length
+      - data_disk_projects | map(attribute='name') | select('match', '^[a-z][a-z0-9-]*$') | unique | list | length == data_disk_projects | length
+      - data_disk_projects | map(attribute='id') | select('integer') | select('gt', 0) | unique | list | length == data_disk_projects | length
+      - >-
+        data_disk_projects | map(attribute='path') | select('match', '^[a-z0-9][a-z0-9_/-]*$') | reject('search', '//|/$')
+        | list | length == data_disk_projects | length
+      - data_disk_projects | map(attribute='limit') | select('match', '^[0-9]+[MGT]$') | list | length == data_disk_projects | length
+      - data_disk_projects | map(attribute='owner') | select('match', '^[a-z_][a-z0-9_-]*$') | list | length == data_disk_projects | length
+    fail_msg: >-
+      Each data_disk_projects item has a unique name [a-z0-9-], a unique integer id above 0, a relative path, an owner
+      account and a limit such as 500M, 20G or 4T.
+    quiet: true

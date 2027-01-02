@@ -3,7 +3,8 @@
 # Every disk, image, key and seed lives under $VM_DIR; nothing is installed as a service or started at boot.
 #
 #   VM_DIR=<dir> vm.sh fetch                          download the cloud image and check it against SHA256SUMS
-#   VM_DIR=<dir> vm.sh create <name> <port> [GB...]   create and boot a VM, with an empty data disk per GB given
+#   VM_DIR=<dir> vm.sh create <name> <port> [DISK...] create and boot a VM, with an empty data disk per DISK:
+#                                                     <GB> a cloud-like volume, <GB>:<model> a physical-like disk
 #   VM_DIR=<dir> vm.sh ssh <name> [command...]        run a command as the account ops (passwordless sudo)
 #   VM_DIR=<dir> vm.sh wait <name>                    wait until SSH answers (after a reboot)
 #   VM_DIR=<dir> vm.sh stop <name> | start <name>     power off / boot again; the disks stay
@@ -11,8 +12,10 @@
 #   VM_DIR=<dir> vm.sh destroy <name>                 power off and delete every file of the VM
 #
 # Host ports on 127.0.0.1: <port> -> 22, <port>+1 -> 6443, +2 -> 10250, +3 -> 30080, +4 -> 80. Traffic through them
-# reaches the VM on its external interface, as traffic from another machine would. A data disk appears in the VM as
-# /dev/disk/by-id/virtio-testdata<N>. VM_MEMORY (MiB, default 3584) and VM_CPUS (default 2) size each VM.
+# reaches the VM on its external interface, as traffic from another machine would. A <GB> disk appears in the VM as
+# /dev/disk/by-id/virtio-testdata<N>; a <GB>:<model> disk is an IDE disk with that model string and the SMART data
+# QEMU emulates, as /dev/disk/by-id/ata-<model>_testdata<N> (spaces become _). VM_MEMORY (MiB, default 3584) and
+# VM_CPUS (default 2) size each VM.
 set -euo pipefail
 
 : "${VM_DIR:?set VM_DIR to the directory that holds the VMs}"
@@ -81,11 +84,19 @@ case "$cmd" in
     qemu-img create -q -f qcow2 -b "$BASE" -F qcow2 "$vm/root.qcow2" 20G
     : >"$vm/extra"
     i=0
-    for gb in "$@"; do
+    for disk in "$@"; do
       i=$((i + 1))
+      gb="${disk%%:*}"
+      [[ "$gb" =~ ^[0-9]+$ ]] || { echo "a disk is <GB> or <GB>:<model> (got '$disk')" >&2; exit 2; }
       qemu-img create -q -f qcow2 "$vm/data$i.qcow2" "${gb}G"
-      printf '%s\n' -drive "file=$vm/data$i.qcow2,if=none,id=data$i,format=qcow2" \
-        -device "virtio-blk-pci,drive=data$i,serial=testdata$i" >>"$vm/extra"
+      printf '%s\n' -drive "file=$vm/data$i.qcow2,if=none,id=data$i,format=qcow2" >>"$vm/extra"
+      if [ "$disk" = "$gb" ]; then
+        printf '%s\n' -device "virtio-blk-pci,drive=data$i,serial=testdata$i" >>"$vm/extra"
+      else
+        model="${disk#*:}"
+        [[ "$model" =~ ^[A-Za-z0-9\ ._-]{1,40}$ ]] || { echo "a model is letters, digits, spaces, . _ - (got '$model')" >&2; exit 2; }
+        printf '%s\n' -device "ide-hd,drive=data$i,model=$model,serial=testdata$i" >>"$vm/extra"
+      fi
     done
     # The account is ops: the cloud image already has a group named admin.
     cat >"$vm/user-data" <<EOF

@@ -1,0 +1,2 @@
+# Managed by the data_disk role; changes here are overwritten.
+{{ data_disk_device }} -a -o on -S on -n standby,q -s {{ data_disk_smartd_schedule }} -W {{ data_disk_smartd_temperature }}

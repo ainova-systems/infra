@@ -1,0 +1,173 @@
+---
+# Read-only check: the declared volume holds a LUKS2 header of the declared cipher, key size and key derivation with
+# at least two keyslots (the key file and the owner's recovery passphrase); the key file is root-only and opens it;
+# crypttab and the mount are as declared; quotas, drop-ins and smartd hold. One assert lists every failed control.
+
+- name: Validate the host and inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Probe the volume
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Read whether the key file opens the header
+  ansible.builtin.command:
+    argv: [cryptsetup, open, --test-passphrase, --key-file, "{{ data_disk__keyfile }}", "{{ data_disk__dev.stdout }}"]
+  register: data_disk__key_opens
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - data_disk__header | bool
+    - data_disk__keyfile_stat.stat.exists
+
+- name: Read crypttab
+  ansible.builtin.command:
+    argv: [grep, --extended-regexp, '^{{ data_disk_name }}\s', /etc/crypttab]
+  register: data_disk__crypttab_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the mount and its fstab entry
+  ansible.builtin.command:
+    argv: [findmnt, "{{ item }}", --noheadings, --output, "SOURCE,FSTYPE,OPTIONS", --mountpoint, "{{ data_disk_mount }}"]
+  loop: [--kernel, --fstab]
+  register: data_disk__mounts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the mapper the mount uses
+  ansible.builtin.command:
+    argv: [readlink, --canonicalize-existing, --, "{{ data_disk__mapper }}"]
+  register: data_disk__mapper_dev
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the project directories
+  ansible.builtin.stat:
+    path: "{{ data_disk_mount }}/{{ item.path }}"
+    get_checksum: false
+  loop: "{{ data_disk_projects }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: data_disk__dirs
+
+- name: Read the project IDs
+  ansible.builtin.command:
+    argv: [xfs_io, -r, -c, lsproj, "{{ data_disk_mount }}/{{ item.path }}"]
+  loop: "{{ data_disk_projects }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: data_disk__lsproj
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the project limits
+  ansible.builtin.command:
+    argv: [xfs_quota, -x, -c, report -p -b -N, "{{ data_disk_mount }}"]
+  register: data_disk__report
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: data_disk_projects | length > 0
+
+- name: Read the drop-ins
+  ansible.builtin.command:
+    argv: [cat, --, "/etc/systemd/system/{{ item }}.d/{{ data_disk__dropin_name }}"]
+  loop: "{{ data_disk_services }}"
+  register: data_disk__dropins_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read smartd and the disk health
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [systemctl, is-active, smartmontools.service]
+    - [smartctl, --health, --attributes, "{{ data_disk__dev.stdout }}"]
+  register: data_disk__smart
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: data_disk_smartd
+
+- name: Report the volume
+  ansible.builtin.debug:
+    msg: >-
+      data_disk {{ data_disk_name }}: {{ data_disk_device }}{{ (' (' ~ data_disk__model_read ~ ')') if data_disk__physical | bool else '' }};
+      {{ (data_disk__luks.keyslots | default({}) | length) }} keyslot(s); mounted
+      {{ (data_disk__mounts.results[0].stdout | default('') | trim) or 'nowhere' }}
+
+- name: Assert data_disk controls
+  ansible.builtin.assert:
+    that:
+      - data_disk__failures | length == 0
+    fail_msg: "data_disk FAILED: {{ data_disk__failures | join('; ') }}"
+    success_msg: "data_disk OK: {{ data_disk_device }} encrypted and mounted on {{ data_disk_mount }}"
+    quiet: true
+  vars:
+    data_disk__slots: "{{ data_disk__luks.keyslots | default({}) }}"
+    data_disk__kernel: "{{ (data_disk__mounts.results[0].stdout | default('') | trim).split() }}"
+    data_disk__fstab: "{{ (data_disk__mounts.results[1].stdout | default('') | trim).split() }}"
+    data_disk__smart_raw: >-
+      {%- set out = {} -%}
+      {%- for line in (data_disk__smart.results[1].stdout_lines if data_disk_smartd and data_disk__smart.results is defined else []) -%}
+      {%-   set f = line.split() -%}
+      {%-   if f | length >= 10 and f[0] in ['5', '197', '198'] -%}{%- set _ = out.update({f[0]: f[9] | int}) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+    data_disk__failures_text: >-
+      {{ '' if data_disk__header | bool else 'no LUKS header on ' ~ data_disk_device ~ ';' }}
+      {{- '' if not (data_disk__header | bool) or data_disk__luks.get('segments', {}) | length > 0
+         else ' the header of ' ~ data_disk_device ~ ' is not readable as LUKS2;' }}
+      {%- if data_disk__luks.get('segments', {}) | length > 0 %}
+      {{- '' if data_disk__luks.segments.values() | map(attribute='encryption') | unique | list == [data_disk__cipher]
+         else ' the volume is not encrypted with ' ~ data_disk__cipher ~ ';' }}
+      {{- '' if data_disk__slots.values() | map(attribute='key_size') | unique | list == [data_disk__key_bits // 8]
+         else ' a keyslot does not hold a ' ~ data_disk__key_bits ~ '-bit key;' }}
+      {{- '' if data_disk__slots.values() | map(attribute='kdf') | map(attribute='type') | unique | list == [data_disk__pbkdf]
+         else ' a keyslot does not use ' ~ data_disk__pbkdf ~ ';' }}
+      {{- '' if data_disk__slots | length >= data_disk__min_keyslots
+         else ' ' ~ (data_disk__slots | length) ~ ' keyslot(s), ' ~ data_disk__min_keyslots
+              ~ ' required: add the recovery passphrase (README "Recovery passphrase");' }}
+      {%- endif %}
+      {{- '' if data_disk__keyfile_stat.stat.isreg | default(false) and data_disk__keyfile_stat.stat.uid == 0
+                and data_disk__keyfile_stat.stat.mode == '0400'
+         else ' the key file ' ~ data_disk__keyfile ~ ' is missing or not root-owned 0400;' }}
+      {{- '' if (data_disk__key_opens.rc | default(1)) == 0
+         else ' the key file does not open the header;' }}
+      {{- '' if (data_disk__crypttab_read.stdout | default('') | trim) == data_disk__crypttab_line
+         else ' /etc/crypttab does not open ' ~ data_disk_name ~ ' from the key file (expected: ' ~ data_disk__crypttab_line ~ ');' }}
+      {{- '' if data_disk__kernel | length == 3 and data_disk__kernel[1] == 'xfs'
+                and data_disk__kernel[0] in [data_disk__mapper, data_disk__mapper_dev.stdout | default('')]
+                and 'prjquota' in data_disk__kernel[2].split(',')
+         else ' ' ~ data_disk_mount ~ ' is not XFS from ' ~ data_disk__mapper ~ ' with prjquota;' }}
+      {{- '' if data_disk__fstab | length == 3 and data_disk__fstab[0] == data_disk__mapper
+                and data_disk__fstab[2].split(',') | sort == data_disk__options.split(',') | sort
+         else ' the fstab entry of ' ~ data_disk_mount ~ ' is not ' ~ data_disk__mapper ~ ' with ' ~ data_disk__options ~ ';' }}
+      {%- for p in data_disk_projects %}
+      {%-   set d = data_disk__dirs.results[loop.index0].stat %}
+      {{-   '' if d.isdir | default(false) and d.pw_name | default('') == p.owner and d.mode | default('') == '0700'
+           else ' project directory ' ~ p.path ~ ' is not private to ' ~ p.owner ~ ';' }}
+      {{-   '' if data_disk__lsproj.results[loop.index0].stdout | default('') is search('projid = ' ~ p.id ~ '$')
+           else ' ' ~ p.path ~ ' is not in project ' ~ p.id ~ ';' }}
+      {{-   '' if (data_disk__limits[p.name] | default('0') | int) == (p.limit | human_to_bytes) // 1024
+           else ' the limit of project ' ~ p.name ~ ' is not ' ~ p.limit ~ ';' }}
+      {%- endfor %}
+      {%- for r in data_disk__dropins_read.results %}
+      {{-   '' if (r.stdout | default('') | trim) == (lookup('ansible.builtin.template', 'dropin.conf.j2') | trim)
+           else ' ' ~ r.item ~ ' does not wait for ' ~ data_disk_mount ~ ';' }}
+      {%- endfor %}
+      {%- if data_disk_smartd %}
+      {{- '' if (data_disk__smart.results[0].stdout | default('') | trim) == 'active' else ' smartd is not active;' }}
+      {{- '' if data_disk__smart.results[1].stdout | default('') is search('overall-health self-assessment test result: PASSED')
+         else ' the SMART health of ' ~ data_disk_device ~ ' is not PASSED;' }}
+      {%- for id, raw in data_disk__smart_raw.items() if raw > 0 %}
+       SMART attribute {{ id }} of {{ data_disk_device }} has raw value {{ raw }};
+      {%- endfor %}
+      {%- endif %}
+    data_disk__failures: "{{ (data_disk__failures_text | default('', true)).split(';') | map('trim') | select | list }}"

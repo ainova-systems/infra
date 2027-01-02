@@ -1,0 +1,49 @@
+---
+# Internal, lazily evaluated values. Not inputs: set the documented variables in defaults/main.yml instead.
+
+data_disk__device_pattern: '^/dev/[A-Za-z0-9/_:.@+-]+$'
+data_disk__name_pattern: '^[a-z][a-z0-9_-]{0,30}$'
+data_disk__path_pattern: '^/[A-Za-z0-9._/-]+$'
+data_disk__unit_pattern: '^[A-Za-z0-9@_.:-]+[.](service|socket|timer|mount)$'
+# -e data_disk_initialize=true arrives as a string.
+data_disk__initialize: "{{ data_disk_initialize | bool }}"
+data_disk__physical: "{{ data_disk_model | length > 0 }}"
+
+# The header every volume of this role gets, and what check reads back.
+data_disk__cipher: aes-xts-plain64
+data_disk__key_bits: 512
+data_disk__pbkdf: argon2id
+# Keyslots: the key file and the owner's recovery passphrase.
+data_disk__min_keyslots: 2
+data_disk__format_argv: >-
+  {{ ['cryptsetup', 'luksFormat', '--batch-mode', '--type', 'luks2', '--cipher', data_disk__cipher,
+      '--key-size', data_disk__key_bits | string, '--hash', 'sha256', '--pbkdf', data_disk__pbkdf,
+      '--key-file', data_disk__keyfile, data_disk__dev.stdout] }}
+
+data_disk__keyfile: "{{ data_disk_keyfile_dir }}/{{ data_disk_name }}.key"
+data_disk__mapper: "/dev/mapper/{{ data_disk_name }}"
+data_disk__options: "{{ (data_disk_mount_options + ['prjquota', 'nofail', 'x-systemd.device-timeout=60s']) | unique | join(',') }}"
+data_disk__crypttab_line: "{{ data_disk_name }} UUID={{ data_disk__uuid }} {{ data_disk__keyfile }} luks,nofail"
+data_disk__dropin_name: data-disk.conf
+
+# Probe results, interpreted.
+data_disk__resolved: "{{ data_disk__dev.rc | default(1) == 0 }}"
+data_disk__model_read: >-
+  {{ (data_disk__model.content | b64decode | trim) if data_disk__model.content is defined else '' }}
+data_disk__identity_ok: >-
+  {{ data_disk__resolved
+     and ((data_disk__physical | bool and data_disk__model_read.startswith(data_disk_model))
+          or (not (data_disk__physical | bool) and data_disk_device.startswith('/dev/disk/by-id/'))) }}
+data_disk__header: "{{ 'TYPE=crypto_LUKS' in data_disk__blkid.stdout_lines | default([]) }}"
+data_disk__blank: >-
+  {{ data_disk__blkid.rc | default(0) == 2 and data_disk__lsblk.stdout_lines | default([]) | length == 1
+     and data_disk__zeros.rc | default(1) == 0 }}
+data_disk__luks: "{{ (data_disk__dump.stdout | from_json) if data_disk__dump.rc | default(1) == 0 else {} }}"
+data_disk__uuid: "{{ data_disk__luks_uuid.stdout | default('') | trim }}"
+data_disk__limits: >-
+  {%- set out = {} -%}
+  {%- for line in data_disk__report.stdout_lines | default([]) -%}
+  {%-   set f = line.split() -%}
+  {%-   if f | length >= 4 -%}{%- set _ = out.update({f[0]: f[3]}) -%}{%- endif -%}
+  {%- endfor -%}
+  {{ out }}

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Role `k3s_node`: a single-node k3s server with its ports closed from outside by its own nftables table, encrypted secrets, a data directory that waits for its data disk, a pipeline account limited to listed namespaces, and listed Deployments kept on the newest digest of their tag with a copy first and the previous digest restored on failure.
+- Role `data_disk`: one whole data volume encrypted as LUKS2 (AES-256, Argon2id), formatted only when empty and asked for, opened at boot by a root-only key file with the owner's recovery passphrase in a second keyslot, mounted as XFS with project quotas; services on it wait for the mount, and `smartd` watches a physical disk on request.
 
 ### Changed
 

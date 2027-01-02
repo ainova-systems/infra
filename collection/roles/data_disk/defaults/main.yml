@@ -1,0 +1,35 @@
+---
+# data_disk: one whole data volume as LUKS2 (AES-256 in XTS mode, Argon2id), opened at boot by a root-only key file on
+# the system disk, XFS with project quotas, mounted with nofail; services that write there wait for the mount.
+
+# The volume, identified by something that does not change between boots. A physical disk: any path to it
+# (/dev/disk/by-id/... or /dev/sdX) with data_disk_model the start of its model string, which is asserted before the
+# volume is read or written. A cloud volume: its /dev/disk/by-id/ path, with data_disk_model empty.
+data_disk_device: ""
+data_disk_model: ""
+
+# Format an empty volume. false by default: the first run passes -e data_disk_initialize=true. Only a volume with no
+# signature, no partition and zeros in its first MiB is formatted; anything else stops the run with nothing written.
+data_disk_initialize: false
+
+# Name of the opened volume (/dev/mapper/<name>) and of its key file.
+data_disk_name: data
+# Root-only directory of the key file <name>.key (0400).
+data_disk_keyfile_dir: /etc/luks-keys
+
+# Mount point and options. nofail (the host boots without the volume), prjquota and a device timeout are always added.
+data_disk_mount: /srv/data
+data_disk_mount_options: [noatime, nodev, nosuid]
+
+# Units that write under the mount: each gets a drop-in with RequiresMountsFor=<mount>, so it does not start, and
+# stops, without the volume.
+data_disk_services: []
+
+# Directories with an XFS project quota under the mount. Each item: {name, id (unique, > 0), path (relative), owner,
+# limit (binary size: 500M, 20G, 4T)}. A limit changes online; a lower one blocks writes, it deletes nothing.
+data_disk_projects: []
+
+# smartd for the physical disk (data_disk_model set): a short test daily, a long one monthly, temperature warnings.
+data_disk_smartd: false
+data_disk_smartd_schedule: "(S/../.././02|L/../01/./03)"
+data_disk_smartd_temperature: "4,45,55"
